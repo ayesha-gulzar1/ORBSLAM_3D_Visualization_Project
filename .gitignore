@@ -1,0 +1,9 @@
+﻿venv/
+sdk/
+__pycache__/
+*.dll
+*.exe
+*.pyc
+.env
+logs/
+alembic/versions/
