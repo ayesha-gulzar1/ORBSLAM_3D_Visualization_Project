@@ -141,30 +141,49 @@ async def upload_file_to_capture(
     if not capture:
         raise HTTPException(status_code=404, detail="Capture not found")
 
-    # Upload file to S3
-    file_info = await s3_manager.upload_file_to_capture(
-        file, capture.project_id, capture_id, file.content_type
-    )
-    if not file_info:
+    # Get the file size
+    file_size = 0
+    if hasattr(file, 'size') and file.size:
+        file_size = file.size
+    else:
+        # Estimate size by seeking to end
+        current_pos = file.file.tell() if hasattr(file.file, 'tell') else 0
+        try:
+            await file.seek(0, 2)  # Seek to end
+            file_size = file.file.tell() if hasattr(file.file, 'tell') else 0
+            await file.seek(current_pos)  # Reset to original position
+        except:
+            pass
+
+    # Decide whether to use multipart or standard upload
+    if file_size > 100 * 1024 * 1024:  # 100MB threshold for multipart
+        # Multipart upload for large files
+        upload_info = await s3_manager.upload_file_object_multipart(
+            await file.read(), f"{capture.project_id}/{capture_id}/{file.filename}", file.content_type
+        )
+    else:
+        # Standard upload for smaller files
+        upload_info = await s3_manager.upload_file_streaming(file, f"{capture.project_id}/{capture_id}/{file.filename}", file.content_type)
+
+    if not upload_info:
         raise HTTPException(status_code=500, detail="Failed to upload file")
 
-    # Create file record in database
+    # Create file record in the database
     db_file = ProjectFile(
         project_id=capture.project_id,
         capture_id=capture_id,
-        file_name=file_info["original_filename"],
-        file_type=file_info["content_type"],
-        file_size=file_info["size"],
-        s3_key=file_info["s3_key"],
-        s3_url=file_info["s3_url"]
+        file_name=upload_info["original_filename"],
+        file_type=upload_info["content_type"],
+        file_size=upload_info["size"],
+        s3_key=upload_info["s3_key"],
+        s3_url=upload_info["s3_url"]
     )
-    
+
     try:
         db.add(db_file)
         db.commit()
         db.refresh(db_file)
-        # Return the upload response with timing info instead of the database record
-        return file_info
+        return upload_info  # Return upload info with performance metrics
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save file metadata: {str(e)}")
 

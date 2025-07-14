@@ -23,8 +23,8 @@ class S3Manager:
         self.executor = ThreadPoolExecutor(max_workers=settings.max_upload_workers)
         
         # Multipart upload configuration
-        self.multipart_threshold = 100 * 1024 * 1024  # 100MB
-        self.multipart_chunksize = 10 * 1024 * 1024   # 10MB chunks
+        self.multipart_threshold = 500 * 1024 * 1024  # 500MB threshold
+        self.multipart_chunksize = 50 * 1024 * 1024   # 50MB chunks
 
     def get_public_url(self, s3_key: str) -> str:
         """Generate a direct public URL for file access (no expiration)."""
@@ -49,16 +49,8 @@ class S3Manager:
     async def upload_file_object_multipart(self, file_data: bytes, s3_key: str, content_type: str = None) -> bool:
         """Upload large files using multipart upload for better performance and reliability."""
         try:
-            # Default content type if not provided
-            if not content_type:
-                content_type = mimetypes.guess_type(s3_key)[0] or 'application/octet-stream'
-            
-            file_size = len(file_data)
-            print(f"Starting multipart upload for {s3_key} ({file_size / (1024*1024):.2f}MB)")
-            
             # Initialize multipart upload
             loop = asyncio.get_event_loop()
-            
             create_response = await loop.run_in_executor(
                 self.executor,
                 lambda: self.s3_client.create_multipart_upload(
@@ -69,36 +61,33 @@ class S3Manager:
                     CacheControl='max-age=86400'
                 )
             )
-            
             upload_id = create_response['UploadId']
             print(f"Multipart upload initiated: {upload_id}")
-            
+
             # Calculate number of parts
+            file_size = len(file_data)
             part_size = self.multipart_chunksize
             total_parts = math.ceil(file_size / part_size)
-            
+
             # Upload parts concurrently
             parts = []
             upload_tasks = []
-            
+
             for part_number in range(1, total_parts + 1):
                 start = (part_number - 1) * part_size
                 end = min(start + part_size, file_size)
                 part_data = file_data[start:end]
-                
-                task = self._upload_part(
-                    part_data, s3_key, upload_id, part_number
-                )
+
+                task = self._upload_part(part_data, s3_key, upload_id, part_number)
                 upload_tasks.append(task)
-            
+
             # Wait for all parts to complete
             part_results = await asyncio.gather(*upload_tasks, return_exceptions=True)
-            
+
             # Check for errors and collect part info
             for i, result in enumerate(part_results):
                 if isinstance(result, Exception):
                     print(f"Error uploading part {i+1}: {result}")
-                    # Abort multipart upload on error
                     await loop.run_in_executor(
                         self.executor,
                         lambda: self.s3_client.abort_multipart_upload(
@@ -110,10 +99,7 @@ class S3Manager:
                     return False
                 else:
                     parts.append(result)
-            
-            # Sort parts by part number
-            parts.sort(key=lambda x: x['PartNumber'])
-            
+
             # Complete multipart upload
             await loop.run_in_executor(
                 self.executor,
@@ -124,13 +110,11 @@ class S3Manager:
                     MultipartUpload={'Parts': parts}
                 )
             )
-            
+
             print(f"Multipart upload completed successfully: {s3_key}")
             return True
-            
         except Exception as e:
             print(f"Error in multipart upload: {e}")
-            # Try to abort the upload if it was started
             if 'upload_id' in locals():
                 try:
                     await loop.run_in_executor(
@@ -144,6 +128,7 @@ class S3Manager:
                 except:
                     pass
             return False
+
 
     async def _upload_part(self, part_data: bytes, s3_key: str, upload_id: str, part_number: int) -> dict:
         """Upload a single part of a multipart upload."""
