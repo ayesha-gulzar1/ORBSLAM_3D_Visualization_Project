@@ -23,7 +23,7 @@ class S3Manager:
         self.executor = ThreadPoolExecutor(max_workers=settings.max_upload_workers)
         
         # Multipart upload configuration
-        self.multipart_threshold = 500 * 1024 * 1024  # 500MB threshold
+        self.multipart_threshold = 100 * 1024 * 1024  # 100MB threshold (reduced for better streaming)
         self.multipart_chunksize = 50 * 1024 * 1024   # 50MB chunks
 
     def get_public_url(self, s3_key: str) -> str:
@@ -44,6 +44,174 @@ class S3Manager:
             return url
         except ClientError as e:
             print(f"Error generating presigned URL: {e}")
+            return None
+
+    async def upload_file_streaming_multipart(self, file: UploadFile, s3_key: str, content_type: str = None) -> Optional[Dict]:
+        """True streaming multipart upload - doesn't load entire file into memory."""
+        try:
+            if not content_type:
+                content_type = mimetypes.guess_type(s3_key)[0] or 'application/octet-stream'
+            
+            # Initialize multipart upload
+            loop = asyncio.get_event_loop()
+            create_response = await loop.run_in_executor(
+                self.executor,
+                lambda: self.s3_client.create_multipart_upload(
+                    Bucket=self.bucket_name,
+                    Key=s3_key,
+                    ContentType=content_type,
+                    ContentDisposition='inline',
+                    CacheControl='max-age=86400'
+                )
+            )
+            upload_id = create_response['UploadId']
+            print(f"Streaming multipart upload initiated: {upload_id}")
+
+            # Stream file in chunks and upload parts
+            part_size = self.multipart_chunksize  # 50MB chunks
+            part_number = 1
+            parts = []
+            total_size = 0
+            
+            # Reset file position to start
+            await file.seek(0)
+            
+            while True:
+                # Read one chunk
+                part_data = await file.read(part_size)
+                if not part_data:
+                    break
+                    
+                chunk_size = len(part_data)
+                total_size += chunk_size
+                
+                # Check if this exceeds max file size
+                if total_size > settings.max_file_size:
+                    # Abort upload
+                    await loop.run_in_executor(
+                        self.executor,
+                        lambda: self.s3_client.abort_multipart_upload(
+                            Bucket=self.bucket_name,
+                            Key=s3_key,
+                            UploadId=upload_id
+                        )
+                    )
+                    raise ValueError(f"File size exceeds maximum allowed size of {settings.max_file_size} bytes")
+                
+                # Upload this part
+                try:
+                    part_response = await loop.run_in_executor(
+                        self.executor,
+                        lambda: self.s3_client.upload_part(
+                            Bucket=self.bucket_name,
+                            Key=s3_key,
+                            PartNumber=part_number,
+                            UploadId=upload_id,
+                            Body=part_data
+                        )
+                    )
+                    
+                    parts.append({
+                        'ETag': part_response['ETag'],
+                        'PartNumber': part_number
+                    })
+                    
+                    print(f"Uploaded part {part_number}: {chunk_size / (1024*1024):.2f}MB")
+                    part_number += 1
+                    
+                except Exception as e:
+                    print(f"Error uploading part {part_number}: {e}")
+                    # Abort upload on error
+                    await loop.run_in_executor(
+                        self.executor,
+                        lambda: self.s3_client.abort_multipart_upload(
+                            Bucket=self.bucket_name,
+                            Key=s3_key,
+                            UploadId=upload_id
+                        )
+                    )
+                    return None
+
+            # Complete multipart upload
+            await loop.run_in_executor(
+                self.executor,
+                lambda: self.s3_client.complete_multipart_upload(
+                    Bucket=self.bucket_name,
+                    Key=s3_key,
+                    UploadId=upload_id,
+                    MultipartUpload={'Parts': parts}
+                )
+            )
+
+            print(f"Streaming multipart upload completed: {s3_key} ({total_size / (1024*1024):.2f}MB)")
+            
+            return {
+                "original_filename": file.filename,
+                "content_type": content_type,
+                "size": total_size,
+                "s3_key": s3_key,
+                "s3_url": self.get_public_url(s3_key)
+            }
+            
+        except Exception as e:
+            print(f"Error in streaming multipart upload: {e}")
+            if 'upload_id' in locals():
+                try:
+                    await loop.run_in_executor(
+                        self.executor,
+                        lambda: self.s3_client.abort_multipart_upload(
+                            Bucket=self.bucket_name,
+                            Key=s3_key,
+                            UploadId=upload_id
+                        )
+                    )
+                except:
+                    pass
+            return None
+
+    async def upload_file_streaming_smart(self, file: UploadFile, s3_key: str, content_type: str = None) -> Optional[Dict]:
+        """Smart streaming upload - uses standard or multipart based on file size detection."""
+        try:
+            if not content_type:
+                content_type = mimetypes.guess_type(s3_key)[0] or 'application/octet-stream'
+            
+            # Try to get file size
+            file_size = 0
+            if hasattr(file, 'size') and file.size:
+                file_size = file.size
+            else:
+                # Estimate size by seeking to end
+                current_pos = file.file.tell() if hasattr(file.file, 'tell') else 0
+                try:
+                    await file.seek(0, 2)  # Seek to end
+                    file_size = file.file.tell() if hasattr(file.file, 'tell') else 0
+                    await file.seek(current_pos)  # Reset to original position
+                except:
+                    file_size = 0
+
+            # Decide upload method based on size
+            if file_size > 0 and file_size > self.multipart_threshold:
+                print(f"File size {file_size / (1024*1024):.2f}MB exceeds threshold, using streaming multipart")
+                return await self.upload_file_streaming_multipart(file, s3_key, content_type)
+            else:
+                print(f"Using standard upload for {file_size / (1024*1024):.2f}MB file")
+                # For smaller files, standard upload is fine
+                file_data = await file.read()
+                success = await self.upload_file_object(file_data, s3_key, content_type)
+                
+                if success:
+                    return {
+                        "original_filename": file.filename,
+                        "content_type": content_type,
+                        "size": len(file_data),
+                        "s3_key": s3_key,
+                        "s3_url": self.get_public_url(s3_key)
+                    }
+                else:
+                    return None
+                    
+        except Exception as e:
+            print(f"Error in smart streaming upload: {e}")
             return None
 
     async def upload_file_object_multipart(self, file_data: bytes, s3_key: str, content_type: str = None, original_filename: str = None) -> Optional[Dict]:
@@ -136,7 +304,6 @@ class S3Manager:
                     pass
             return None
 
-
     async def _upload_part(self, part_data: bytes, s3_key: str, upload_id: str, part_number: int) -> dict:
         """Upload a single part of a multipart upload."""
         loop = asyncio.get_event_loop()
@@ -157,43 +324,6 @@ class S3Manager:
             'PartNumber': part_number
         }
 
-    async def upload_file_streaming(self, file: UploadFile, s3_key: str, content_type: str = None) -> Optional[Dict]:
-        """Upload file using streaming to avoid loading entire file into memory."""
-        try:
-            if not content_type:
-                content_type = mimetypes.guess_type(s3_key)[0] or 'application/octet-stream'
-            
-            # Read file in chunks to reduce memory usage
-            chunk_size = 8192  # 8KB chunks
-            file_data = b''
-            
-            while True:
-                chunk = await file.read(chunk_size)
-                if not chunk:
-                    break
-                file_data += chunk
-            
-            # Reset file position for potential re-use
-            await file.seek(0)
-            
-            file_size = len(file_data)
-            success = await self.upload_file_object(file_data, s3_key, content_type)
-            
-            if success:
-                return {
-                    "original_filename": file.filename,
-                    "content_type": content_type,
-                    "size": file_size,
-                    "s3_key": s3_key,
-                    "s3_url": self.get_public_url(s3_key)
-                }
-            else:
-                return None
-            
-        except Exception as e:
-            print(f"Error in streaming upload: {e}")
-            return None
-
     async def upload_file_object(self, file_data: bytes, s3_key: str, content_type: str = None) -> bool:
         """Upload a bytes object to S3 with automatic multipart for large files."""
         try:
@@ -206,7 +336,8 @@ class S3Manager:
             # Use multipart upload for large files
             if file_size > self.multipart_threshold:
                 print(f"File size {file_size / (1024*1024):.2f}MB exceeds threshold, using multipart upload")
-                return await self.upload_file_object_multipart(file_data, s3_key, content_type)
+                result = await self.upload_file_object_multipart(file_data, s3_key, content_type)
+                return result is not None
             
             # Use standard upload for smaller files
             upload_params = {
@@ -267,7 +398,7 @@ class S3Manager:
         return capture_path
 
     async def upload_file_to_capture(self, file: UploadFile, project_id: int, capture_id: int, file_type: str) -> Optional[dict]:
-        """Upload a file to a specific capture in S3 with improved multipart support."""
+        """Upload a file to a specific capture in S3 with TRUE streaming multipart support."""
         
         if not file.filename:
             return None
@@ -287,9 +418,7 @@ class S3Manager:
 
         # Generate S3 key for capture-based structure with original filename + timestamp
         timestamp = int(time.time())
-       
         original_name = os.path.splitext(file.filename)[0]
-        
         file_extension = os.path.splitext(file.filename)[1]
         # Clean filename: remove special characters, keep only alphanumeric, dots, hyphens, underscores
         safe_filename = re.sub(r'[^a-zA-Z0-9._-]', '_', original_name)
@@ -302,40 +431,20 @@ class S3Manager:
             # Ensure capture directory exists
             await self.create_capture_structure(project_id, capture_id)
             
-            # Check file size first to validate against max_file_size
-            file_size = 0
-            if hasattr(file, 'size') and file.size:
-                file_size = file.size
-            else:
-                # Estimate size by seeking to end
-                current_pos = file.file.tell() if hasattr(file.file, 'tell') else 0
-                try:
-                    await file.seek(0, 2)  # Seek to end
-                    file_size = file.file.tell() if hasattr(file.file, 'tell') else 0
-                    await file.seek(current_pos)  # Reset to original position
-                except:
-                    # If seek fails, we'll get size during read
-                    pass
-            
-            if file_size > 0 and file_size > settings.max_file_size:
-                raise ValueError(f"File size exceeds maximum allowed size of {settings.max_file_size} bytes")
-
-            print(f"Uploading {file.filename} (estimated {file_size / (1024*1024):.2f}MB)")
+            print(f"Starting streaming upload: {file.filename}")
             
             # Time the actual S3 upload
             s3_upload_start = time.time()
             
-            # Use streaming upload for better memory efficiency
-            success, actual_file_size = await self.upload_file_streaming(file, s3_key, content_type)
+            # Use smart streaming upload (automatically chooses method)
+            upload_result = await self.upload_file_streaming_smart(file, s3_key, content_type)
             
             s3_upload_time = time.time() - s3_upload_start
             
-            if not success:
+            if not upload_result:
                 return None
 
-            # Final validation of file size
-            if actual_file_size > settings.max_file_size:
-                raise ValueError(f"File size exceeds maximum allowed size of {settings.max_file_size} bytes")
+            actual_file_size = upload_result["size"]
 
             # Generate public URL (clean and short)
             public_url = self.get_public_url(s3_key)
@@ -346,7 +455,7 @@ class S3Manager:
             # Log upload performance
             file_size_mb = actual_file_size / (1024 * 1024)
             upload_speed_mbps = file_size_mb / s3_upload_time if s3_upload_time > 0 else 0
-            upload_method = "multipart" if actual_file_size > self.multipart_threshold else "standard"
+            upload_method = "streaming_multipart" if actual_file_size > self.multipart_threshold else "standard"
             
             print(f"Upload completed: {file.filename} ({file_size_mb:.2f}MB) in {total_upload_time:.2f}s (S3: {s3_upload_time:.2f}s, {upload_speed_mbps:.2f}MB/s) [{upload_method}]")
             print(f"Public URL: {public_url}")
@@ -356,11 +465,10 @@ class S3Manager:
                 "content_type": content_type,
                 "size": actual_file_size,
                 "s3_key": s3_key,
-                "s3_url": public_url,  # Use public URL instead of presigned
+                "s3_url": public_url,
                 "upload_time_seconds": round(total_upload_time, 2),
                 "s3_upload_time_seconds": round(s3_upload_time, 2),
-                "upload_speed_mbps": round(upload_speed_mbps, 2),
-                "upload_method": upload_method
+                "upload_speed_mbps": round(upload_speed_mbps, 2)
             }
 
         except Exception as e:
@@ -397,36 +505,20 @@ class S3Manager:
             # Start timing the upload process
             upload_start_time = time.time()
             
-            # Check file size first
-            file_size = 0
-            if hasattr(file, 'size') and file.size:
-                file_size = file.size
-            else:
-                # Estimate size by seeking to end
-                current_pos = file.file.tell() if hasattr(file.file, 'tell') else 0
-                try:
-                    await file.seek(0, 2)  # Seek to end
-                    file_size = file.file.tell() if hasattr(file.file, 'tell') else 0
-                    await file.seek(current_pos)  # Reset to original position
-                except:
-                    # If seek fails, we'll get size during read
-                    pass
-            
-            if file_size > 0 and file_size > settings.max_file_size:
-                raise ValueError(f"File size exceeds maximum allowed size of {settings.max_file_size} bytes")
-
-            print(f"Uploading {file.filename} (estimated {file_size / (1024*1024):.2f}MB)")
+            print(f"Starting upload: {file.filename}")
 
             # Time the actual S3 upload
             s3_upload_start = time.time()
             
-            # Use streaming upload for better memory efficiency
-            success, actual_file_size = await self.upload_file_streaming(file, s3_key, content_type)
+            # Use smart streaming upload
+            upload_result = await self.upload_file_streaming_smart(file, s3_key, content_type)
             
             s3_upload_time = time.time() - s3_upload_start
             
-            if not success:
+            if not upload_result:
                 return None
+
+            actual_file_size = upload_result["size"]
 
             # Final validation of file size
             if actual_file_size > settings.max_file_size:
@@ -441,7 +533,7 @@ class S3Manager:
             # Log upload performance
             file_size_mb = actual_file_size / (1024 * 1024)
             upload_speed_mbps = file_size_mb / s3_upload_time if s3_upload_time > 0 else 0
-            upload_method = "multipart" if actual_file_size > self.multipart_threshold else "standard"
+            upload_method = "streaming_multipart" if actual_file_size > self.multipart_threshold else "standard"
             
             print(f"Upload completed: {file.filename} ({file_size_mb:.2f}MB) in {total_upload_time:.2f}s (S3: {s3_upload_time:.2f}s, {upload_speed_mbps:.2f}MB/s) [{upload_method}]")
             print(f"Public URL: {public_url}")
@@ -454,8 +546,7 @@ class S3Manager:
                 "s3_url": public_url,
                 "upload_time_seconds": round(total_upload_time, 2),
                 "s3_upload_time_seconds": round(s3_upload_time, 2),
-                "upload_speed_mbps": round(upload_speed_mbps, 2),
-                "upload_method": upload_method
+                "upload_speed_mbps": round(upload_speed_mbps, 2)
             }
 
         except Exception as e:
