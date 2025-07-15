@@ -141,6 +141,15 @@ async def upload_file_to_capture(
     if not capture:
         raise HTTPException(status_code=404, detail="Capture not found")
 
+    # Validate file extension for Insta360 files only
+    from settings import settings
+    is_supported, file_category = settings.is_supported_file_extension(file.filename)
+    if not is_supported:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Only Insta360 files are supported. Allowed extensions: {settings.insta360_photo_extensions + settings.insta360_video_extensions}"
+        )
+
     # Get the file size
     file_size = 0
     if hasattr(file, 'size') and file.size:
@@ -155,11 +164,18 @@ async def upload_file_to_capture(
         except:
             pass
 
+    # Validate file size early
+    if file_size > 0 and file_size > settings.max_file_size:
+        raise HTTPException(
+            status_code=413, 
+            detail=f"File size ({file_size / (1024*1024*1024):.2f}GB) exceeds maximum allowed size of {settings.max_file_size / (1024*1024*1024):.2f}GB"
+        )
+
     # Decide whether to use multipart or standard upload
     if file_size > 100 * 1024 * 1024:  # 100MB threshold for multipart
         # Multipart upload for large files
         upload_info = await s3_manager.upload_file_object_multipart(
-            await file.read(), f"{capture.project_id}/{capture_id}/{file.filename}", file.content_type
+            await file.read(), f"{capture.project_id}/{capture_id}/{file.filename}", file.content_type, file.filename
         )
     else:
         # Standard upload for smaller files

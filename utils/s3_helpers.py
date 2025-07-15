@@ -46,7 +46,7 @@ class S3Manager:
             print(f"Error generating presigned URL: {e}")
             return None
 
-    async def upload_file_object_multipart(self, file_data: bytes, s3_key: str, content_type: str = None) -> bool:
+    async def upload_file_object_multipart(self, file_data: bytes, s3_key: str, content_type: str = None, original_filename: str = None) -> Optional[Dict]:
         """Upload large files using multipart upload for better performance and reliability."""
         try:
             # Initialize multipart upload
@@ -96,7 +96,7 @@ class S3Manager:
                             UploadId=upload_id
                         )
                     )
-                    return False
+                    return None
                 else:
                     parts.append(result)
 
@@ -112,7 +112,14 @@ class S3Manager:
             )
 
             print(f"Multipart upload completed successfully: {s3_key}")
-            return True
+            file_size = len(file_data)
+            return {
+                "original_filename": original_filename or s3_key.split('/')[-1],
+                "content_type": content_type,
+                "size": file_size,
+                "s3_key": s3_key,
+                "s3_url": self.get_public_url(s3_key)
+            }
         except Exception as e:
             print(f"Error in multipart upload: {e}")
             if 'upload_id' in locals():
@@ -127,7 +134,7 @@ class S3Manager:
                     )
                 except:
                     pass
-            return False
+            return None
 
 
     async def _upload_part(self, part_data: bytes, s3_key: str, upload_id: str, part_number: int) -> dict:
@@ -150,7 +157,7 @@ class S3Manager:
             'PartNumber': part_number
         }
 
-    async def upload_file_streaming(self, file: UploadFile, s3_key: str, content_type: str = None) -> tuple[bool, int]:
+    async def upload_file_streaming(self, file: UploadFile, s3_key: str, content_type: str = None) -> Optional[Dict]:
         """Upload file using streaming to avoid loading entire file into memory."""
         try:
             if not content_type:
@@ -171,11 +178,21 @@ class S3Manager:
             
             file_size = len(file_data)
             success = await self.upload_file_object(file_data, s3_key, content_type)
-            return success, file_size
+            
+            if success:
+                return {
+                    "original_filename": file.filename,
+                    "content_type": content_type,
+                    "size": file_size,
+                    "s3_key": s3_key,
+                    "s3_url": self.get_public_url(s3_key)
+                }
+            else:
+                return None
             
         except Exception as e:
             print(f"Error in streaming upload: {e}")
-            return False, 0
+            return None
 
     async def upload_file_object(self, file_data: bytes, s3_key: str, content_type: str = None) -> bool:
         """Upload a bytes object to S3 with automatic multipart for large files."""
