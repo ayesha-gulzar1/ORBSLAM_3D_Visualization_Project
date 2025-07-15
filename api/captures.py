@@ -127,7 +127,6 @@ def delete_capture_by_id(
     return {"message": "Capture deleted successfully"}
 
 # ============ FILE MANAGEMENT FOR CAPTURES ============
-
 @router.post("/{capture_id}/upload", response_model=FileUploadResponse)
 async def upload_file_to_capture(
     capture_id: int,
@@ -171,15 +170,8 @@ async def upload_file_to_capture(
             detail=f"File size ({file_size / (1024*1024*1024):.2f}GB) exceeds maximum allowed size of {settings.max_file_size / (1024*1024*1024):.2f}GB"
         )
 
-    # Decide whether to use multipart or standard upload
-    if file_size > 100 * 1024 * 1024:  # 100MB threshold for multipart
-        # Multipart upload for large files
-        upload_info = await s3_manager.upload_file_object_multipart(
-            await file.read(), f"{capture.project_id}/{capture_id}/{file.filename}", file.content_type, file.filename
-        )
-    else:
-        # Standard upload for smaller files
-        upload_info = await s3_manager.upload_file_streaming(file, f"{capture.project_id}/{capture_id}/{file.filename}", file.content_type)
+    # Use the proper upload method that includes timing metrics
+    upload_info = await s3_manager.upload_file_to_capture(file, capture.project_id, capture_id, file_category)
 
     if not upload_info:
         raise HTTPException(status_code=500, detail="Failed to upload file")
@@ -202,7 +194,6 @@ async def upload_file_to_capture(
         return upload_info  # Return upload info with performance metrics
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save file metadata: {str(e)}")
-
 @router.get("/{capture_id}/files", response_model=List[FileResponse])
 def get_capture_files(
     capture_id: int,
