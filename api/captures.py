@@ -176,6 +176,7 @@ def update_capture_by_id(
 
 
 
+# FOR captures.py - CORRECTED capture delete endpoint
 @router.delete("/{capture_id}", status_code=204)
 async def delete_capture_by_id(
     capture_id: int,
@@ -195,12 +196,9 @@ async def delete_capture_by_id(
     if not capture:
         raise HTTPException(status_code=404, detail="Capture not found")
     
-    logger.info(f"Starting cascade delete for capture {capture_id} by user {current_user.get('user_id', 'unknown')}")
+    logger.info(f"Starting cascade delete for capture {capture_id} (project {capture.project_id}) by user {current_user.get('user_id', 'unknown')}")
     
     try:
-        # Start database transaction
-        db.begin()
-        
         # Step 1: Get all files for this capture (for S3 cleanup)
         files_to_delete = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
         s3_keys_to_delete = [f.s3_key for f in files_to_delete if f.s3_key]
@@ -209,23 +207,36 @@ async def delete_capture_by_id(
         
         # Step 2: Delete from database
         # Delete files first (they reference the capture)
-        db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).delete()
+        deleted_files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).delete()
+        
+        # Store project_id before deleting capture
+        project_id = capture.project_id
         
         # Delete capture
         db.delete(capture)
         
-        # Flush to ensure DB operations succeed before S3 cleanup
+        # Flush changes but don't commit yet
         db.flush()
+        logger.info(f"Deleted {deleted_files} files and capture from database")
         
         # Step 3: Clean up S3 objects
         try:
-            # Delete individual files
+            # Delete individual files first (if any exist)
             if s3_keys_to_delete:
-                await s3_manager.delete_multiple_objects(s3_keys_to_delete)
-                logger.info(f"Deleted {len(s3_keys_to_delete)} individual S3 objects")
+                # Check which files actually exist before deleting
+                existing_keys = []
+                for s3_key in s3_keys_to_delete:
+                    if await s3_manager.object_exists(s3_key):
+                        existing_keys.append(s3_key)
+                
+                if existing_keys:
+                    await s3_manager.delete_multiple_objects(existing_keys)
+                    logger.info(f"Deleted {len(existing_keys)} existing S3 objects")
+                else:
+                    logger.info("No existing S3 objects found to delete")
             
             # Delete capture directory structure
-            await s3_manager.delete_capture_directory(capture_id)
+            await s3_manager.delete_capture_directory(project_id, capture_id)
             logger.info(f"Deleted S3 directory structure for capture {capture_id}")
             
         except Exception as s3_error:
@@ -239,7 +250,7 @@ async def delete_capture_by_id(
         
         # Step 4: Commit database transaction
         db.commit()
-        logger.info(f"Successfully deleted capture {capture_id}")
+        logger.info(f"Successfully deleted capture {capture_id} and all related data")
         
         # Return 204 No Content (no response body)
         return None
@@ -254,6 +265,7 @@ async def delete_capture_by_id(
             status_code=500, 
             detail=f"Failed to delete capture: {str(e)}"
         )
+
 
 
 @router.post("/{capture_id}/upload", response_model=FileUploadResponse)
@@ -448,6 +460,7 @@ def get_capture_videos(
 
 
 
+# FOR captures.py - CORRECTED file delete endpoint
 @router.delete("/{capture_id}/files/{file_id}", status_code=204)
 async def delete_capture_file(
     capture_id: int,
@@ -464,22 +477,23 @@ async def delete_capture_file(
     if not file_record:
         raise HTTPException(status_code=404, detail="File not found")
     
-    logger.info(f"Deleting file {file_id} from capture {capture_id}")
+    logger.info(f"Deleting file {file_id} ({file_record.file_name}) from capture {capture_id}")
     
     try:
-        # Start transaction
-        db.begin()
-        
-        # Store S3 key before deleting from DB
+        # Store S3 key and filename before deleting from DB
         s3_key = file_record.s3_key
+        filename = file_record.file_name
         
         # Delete from database
         db.delete(file_record)
+        
+        # Flush changes but don't commit yet
         db.flush()
         
         # Delete from S3 if key exists
         if s3_key:
             try:
+                # Use safe delete method that checks existence first
                 await s3_manager.delete_file_by_s3_key(s3_key)
                 logger.info(f"Deleted S3 object: {s3_key}")
             except Exception as s3_error:
@@ -489,10 +503,12 @@ async def delete_capture_file(
                     status_code=500,
                     detail=f"Failed to delete file from S3: {str(s3_error)}"
                 )
+        else:
+            logger.warning(f"File {filename} has no S3 key, skipping S3 cleanup")
         
         # Commit transaction
         db.commit()
-        logger.info(f"Successfully deleted file {file_id}")
+        logger.info(f"Successfully deleted file {filename} (ID: {file_id})")
         
         return None
         
@@ -502,56 +518,3 @@ async def delete_capture_file(
         logger.error(f"Error deleting file {file_id}: {str(e)}")
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to delete file: {str(e)}")
-
-
-# ============ CAPTURE STATISTICS ============
-# Update your capture stats logic to handle Insta360 files
-
-@router.get("/{capture_id}/stats")
-def get_capture_stats(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Get statistics for a capture (file counts, total size, etc.)."""
-    start_time = time.time()
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting statistics for capture {capture_id}")
-    
-    try:
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            logger.warning(f"Capture {capture_id} not found for stats request by user {user_id}")
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        # Get file statistics
-        files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
-        
-        total_files = len(files)
-        total_size = sum(file.file_size for file in files)
-        
-        # Count only Insta360 files
-        image_files = [f for f in files if f.file_name.lower().endswith('.insp')]
-        video_files = [f for f in files if f.file_name.lower().endswith('.insv')]
-        
-        elapsed_time = time.time() - start_time
-        logger.info(f"Generated stats for capture {capture_id}: {len(image_files)} images, {len(video_files)} videos, {total_size/(1024*1024):.2f}MB total - in {elapsed_time:.2f}s")
-        
-        return {
-            "capture_id": capture_id,
-            "capture_name": capture.name,
-            "total_files": total_files,
-            "total_size_bytes": total_size,
-            "total_size_mb": round(total_size / (1024 * 1024), 2),
-            "insta360_photo_count": len(image_files),
-            "insta360_video_count": len(video_files),
-            "created_at": capture.created_at,
-            "last_updated": capture.updated_at
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        elapsed_time = time.time() - start_time
-        logger.error(f"Error generating stats for capture {capture_id} after {elapsed_time:.2f}s: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate capture statistics: {str(e)}")

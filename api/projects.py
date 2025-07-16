@@ -198,8 +198,7 @@ def update_project(
         raise HTTPException(status_code=500, detail=f"Failed to update project: {str(e)}")
 
 
-
-
+# FOR projects.py - CORRECTED project delete endpoint  
 @router.delete("/{project_id}", status_code=204)
 async def delete_project(
     project_id: int,
@@ -219,41 +218,49 @@ async def delete_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    logger.info(f"Starting cascade delete for project {project_id} by user {current_user.get('user_id', 'unknown')}")
+    logger.info(f"Starting cascade delete for project {project_id} ({project.name}) by user {current_user.get('user_id', 'unknown')}")
     
     try:
-        # Start database transaction
-        db.begin()
-        
-        # Step 1: Get all captures for this project (for logging)
+        # Step 1: Get statistics for logging
         captures = db.query(Capture).filter(Capture.project_id == project_id).all()
+        capture_count = len(captures)
         capture_ids = [c.id for c in captures]
         
         # Step 2: Get all files for S3 cleanup before DB deletion
         files_to_delete = db.query(ProjectFile).filter(ProjectFile.project_id == project_id).all()
         s3_keys_to_delete = [f.s3_key for f in files_to_delete if f.s3_key]
         
-        logger.info(f"Project {project_id}: Found {len(captures)} captures, {len(files_to_delete)} files to delete")
+        logger.info(f"Project {project_id}: Found {capture_count} captures, {len(files_to_delete)} files to delete")
         
-        # Step 3: Delete from database (CASCADE should handle related records)
+        # Step 3: Delete from database (CASCADE will handle related records)
         # Delete files first (they reference captures)
-        db.query(ProjectFile).filter(ProjectFile.project_id == project_id).delete()
+        deleted_files = db.query(ProjectFile).filter(ProjectFile.project_id == project_id).delete()
         
         # Delete captures
-        db.query(Capture).filter(Capture.project_id == project_id).delete()
+        deleted_captures = db.query(Capture).filter(Capture.project_id == project_id).delete()
         
         # Delete project
+        project_name = project.name  # Store name for logging
         db.delete(project)
         
-        # Flush to ensure DB operations succeed before S3 cleanup
+        # Flush changes but don't commit yet
         db.flush()
+        logger.info(f"Deleted {deleted_files} files, {deleted_captures} captures, and project from database")
         
         # Step 4: Clean up S3 objects
         try:
-            # Delete individual files first
+            # Delete individual files first (check existence)
             if s3_keys_to_delete:
-                await s3_manager.delete_multiple_objects(s3_keys_to_delete)
-                logger.info(f"Deleted {len(s3_keys_to_delete)} individual S3 objects")
+                existing_keys = []
+                for s3_key in s3_keys_to_delete:
+                    if await s3_manager.object_exists(s3_key):
+                        existing_keys.append(s3_key)
+                
+                if existing_keys:
+                    await s3_manager.delete_multiple_objects(existing_keys)
+                    logger.info(f"Deleted {len(existing_keys)} existing individual S3 objects")
+                else:
+                    logger.info("No existing individual S3 objects found")
             
             # Delete entire project directory structure
             await s3_manager.delete_project_directory(project_id)
@@ -270,7 +277,7 @@ async def delete_project(
         
         # Step 5: Commit database transaction
         db.commit()
-        logger.info(f"Successfully deleted project {project_id}")
+        logger.info(f"Successfully deleted project '{project_name}' (ID: {project_id}) and all related data")
         
         # Return 204 No Content (no response body)
         return None
