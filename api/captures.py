@@ -2,296 +2,338 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from database import get_db
-from tables import Capture, ProjectFile, Project
+from tables import Capture, FloorPlan, ProjectFile, Project
 from utils.s3_helpers import s3_manager
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
+from settings import settings
 from datetime import datetime
 from models.projects import (
-    CaptureCreate, CaptureResponse, CaptureUpdate,
-    FileResponse, FileUploadResponse, DirectoryResponse
+    CaptureCreate, CaptureResponse,FileResponse, FileUploadResponse
 )
 import time
+import math
+from models.floorplans import (
+    StartPointRequest, CalibrationRequest, CalibrationResponse,
+    CaptureInitializeResponse, CaptureStatusResponse
+)
+
 
 router = APIRouter(prefix="/captures", tags=["captures"])
 
-# ============ GLOBAL CAPTURE ENDPOINTS ============
 
-@router.get("/")
-def get_recent_captures(
-    limit: int = 10,
+# ============ NEW CAPTURE WORKFLOW ENDPOINTS ============
+
+@router.post("/initialize", response_model=CaptureInitializeResponse)
+def initialize_capture(
+    project_id: int,
+    name: str,
+    description: str = None,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Get recent captures across all projects."""
-    start_time = time.time()
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting recent captures (limit: {limit})")
+    """Initialize a new capture workflow - Step 1 of MVP workflow."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} initializing capture '{name}' for project {project_id}")
     
     try:
-        captures = db.query(Capture).order_by(Capture.created_at.desc()).limit(limit).all()
-        logger.info(f"Retrieved {len(captures)} captures from database")
-        
-        result = []
-        for capture in captures:
-            # Get file counts for each capture - Only Insta360 files
-            files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture.id).all()
-            image_count = len([f for f in files if f.file_name.lower().endswith('.insp')])
-            video_count = len([f for f in files if f.file_name.lower().endswith('.insv')])
-            
-            # Get project info
-            project = db.query(Project).filter(Project.id == capture.project_id).first()
-            
-            result.append({
-                "capture": capture,
-                "project_name": project.name if project else "Unknown",
-                "image_count": image_count,
-                "video_count": video_count,
-                "total_files": len(files)
-            })
-        
-        elapsed_time = time.time() - start_time
-        logger.info(f"Successfully retrieved recent captures for user {user_id} in {elapsed_time:.2f}s")
-        return result
-        
-    except Exception as e:
-        elapsed_time = time.time() - start_time
-        logger.error(f"Error retrieving recent captures for user {user_id} after {elapsed_time:.2f}s: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve captures: {str(e)}")
+        # Verify project exists
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if not project:
+            logger.warning(f"Project {project_id} not found for capture initialization")
+            raise HTTPException(status_code=404, detail="Project not found")
 
-@router.get("/{capture_id}", response_model=CaptureResponse)
-def get_capture_by_id(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Get a capture by its ID."""
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting capture {capture_id}")
-    
-    try:
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            logger.warning(f"Capture {capture_id} not found for user {user_id}")
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        logger.info(f"Successfully retrieved capture {capture_id} for user {user_id}")
-        return capture
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving capture {capture_id} for user {user_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve capture: {str(e)}")
-
-@router.get("/{capture_id}/summary")
-def get_capture_summary(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Get detailed capture summary with file breakdown."""
-    start_time = time.time()
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting capture summary for capture {capture_id}")
-    
-    try:
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            logger.warning(f"Capture {capture_id} not found for summary request by user {user_id}")
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        # Get all files for this capture
-        files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
-        logger.info(f"Found {len(files)} files for capture {capture_id}")
-        
-        # Separate by type - Only Insta360 files
-        images = [f for f in files if f.file_name.lower().endswith('.insp')]
-        videos = [f for f in files if f.file_name.lower().endswith('.insv')]
-        
-        # Calculate total size
-        total_size = sum(f.file_size for f in files)
-        
-        elapsed_time = time.time() - start_time
-        logger.info(f"Generated capture summary for {capture_id} - {len(images)} images, {len(videos)} videos, {total_size/(1024*1024):.2f}MB total - in {elapsed_time:.2f}s")
-        
-        return {
-            "capture": capture,
-            "summary": {
-                "total_files": len(files),
-                "image_count": len(images),
-                "video_count": len(videos),
-                "total_size_bytes": total_size,
-                "total_size_mb": round(total_size / (1024 * 1024), 2)
-            },
-            "recent_images": images[:6],  # First 6 images for preview
-            "recent_videos": videos[:3]   # First 3 videos for preview
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        elapsed_time = time.time() - start_time
-        logger.error(f"Error generating capture summary for {capture_id} after {elapsed_time:.2f}s: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate capture summary: {str(e)}")
-
-@router.put("/{capture_id}", response_model=CaptureResponse)
-def update_capture_by_id(
-    capture_id: int,
-    capture_update: CaptureUpdate,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Update a capture by its ID."""
-    user_id = current_user.get('user_id', 'unknown')
-    update_data = capture_update.dict(exclude_unset=True)
-    logger.info(f"User {user_id} updating capture {capture_id} with data: {update_data}")
-    
-    try:
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            logger.warning(f"Capture {capture_id} not found for update by user {user_id}")
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        # Log the original values for audit trail
-        original_data = {field: getattr(capture, field) for field in update_data.keys()}
-        logger.info(f"Original capture {capture_id} data: {original_data}")
-        
-        # Update only provided fields
-        for field, value in update_data.items():
-            setattr(capture, field, value)
-        
-        db.commit()
-        db.refresh(capture)
-        
-        logger.info(f"Successfully updated capture {capture_id} by user {user_id}")
-        return capture
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        db.rollback()
-        logger.error(f"Error updating capture {capture_id} by user {user_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to update capture: {str(e)}")
-
-
-
-# FOR captures.py - CORRECTED capture delete endpoint
-@router.delete("/{capture_id}", status_code=204)
-async def delete_capture_by_id(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """
-    Delete a capture and cascade delete all related data:
-    - All files associated with this capture
-    - All S3 objects under captures/{capture_id}/
-    - All database records (files, capture)
-    
-    This operation is transactional and will rollback on any failure.
-    """
-    # Verify capture exists
-    capture = db.query(Capture).filter(Capture.id == capture_id).first()
-    if not capture:
-        raise HTTPException(status_code=404, detail="Capture not found")
-    
-    logger.info(f"Starting cascade delete for capture {capture_id} (project {capture.project_id}) by user {current_user.get('user_id', 'unknown')}")
-    
-    try:
-        # Step 1: Get all files for this capture (for S3 cleanup)
-        files_to_delete = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
-        s3_keys_to_delete = [f.s3_key for f in files_to_delete if f.s3_key]
-        
-        logger.info(f"Capture {capture_id}: Found {len(files_to_delete)} files to delete")
-        
-        # Step 2: Delete from database
-        # Delete files first (they reference the capture)
-        deleted_files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).delete()
-        
-        # Store project_id before deleting capture
-        project_id = capture.project_id
-        
-        # Delete capture
-        db.delete(capture)
-        
-        # Flush changes but don't commit yet
-        db.flush()
-        logger.info(f"Deleted {deleted_files} files and capture from database")
-        
-        # Step 3: Clean up S3 objects
-        try:
-            # Delete individual files first (if any exist)
-            if s3_keys_to_delete:
-                # Check which files actually exist before deleting
-                existing_keys = []
-                for s3_key in s3_keys_to_delete:
-                    if await s3_manager.object_exists(s3_key):
-                        existing_keys.append(s3_key)
-                
-                if existing_keys:
-                    await s3_manager.delete_multiple_objects(existing_keys)
-                    logger.info(f"Deleted {len(existing_keys)} existing S3 objects")
-                else:
-                    logger.info("No existing S3 objects found to delete")
-            
-            # Delete capture directory structure
-            await s3_manager.delete_capture_directory(project_id, capture_id)
-            logger.info(f"Deleted S3 directory structure for capture {capture_id}")
-            
-        except Exception as s3_error:
-            logger.error(f"S3 cleanup failed for capture {capture_id}: {str(s3_error)}")
-            # Rollback database changes
-            db.rollback()
-            raise HTTPException(
-                status_code=500, 
-                detail=f"Failed to delete S3 objects: {str(s3_error)}"
-            )
-        
-        # Step 4: Commit database transaction
-        db.commit()
-        logger.info(f"Successfully deleted capture {capture_id} and all related data")
-        
-        # Return 204 No Content (no response body)
-        return None
-        
-    except HTTPException:
-        # Re-raise HTTP exceptions as-is
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error deleting capture {capture_id}: {str(e)}")
-        db.rollback()
-        raise HTTPException(
-            status_code=500, 
-            detail=f"Failed to delete capture: {str(e)}"
+        # Create capture with pending status
+        db_capture = Capture(
+            project_id=project_id,
+            name=name,
+            description=description,
+            capture_date=datetime.now(),
+            status='pending'
         )
 
+        db.add(db_capture)
+        db.commit()
+        db.refresh(db_capture)
 
+        logger.info(f"Successfully initialized capture '{name}' (ID: {db_capture.id}) for project {project_id}")
+        return CaptureInitializeResponse(
+            id=db_capture.id,
+            project_id=db_capture.project_id,
+            name=db_capture.name,
+            status=db_capture.status,
+            created_at=db_capture.created_at
+        )
 
-@router.post("/{capture_id}/upload", response_model=FileUploadResponse)
-async def upload_file_to_capture(
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error initializing capture '{name}' for project {project_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to initialize capture: {str(e)}")
+
+@router.put("/{capture_id}/start-point")
+def set_capture_start_point(
     capture_id: int,
-    file: UploadFile = File(...),
+    start_point: StartPointRequest,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Upload a file to a specific capture."""
-    start_time = time.time()
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} uploading file '{file.filename}' to capture {capture_id}")
+    """Set the start point for a capture - Step 2 of MVP workflow."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} setting start point for capture {capture_id} on floor plan {start_point.floor_plan_id}")
     
     try:
         # Verify capture exists
         capture = db.query(Capture).filter(Capture.id == capture_id).first()
         if not capture:
-            logger.warning(f"Capture {capture_id} not found for file upload by user {user_id}")
+            logger.warning(f"Capture {capture_id} not found for start point setting")
             raise HTTPException(status_code=404, detail="Capture not found")
 
+        # Verify floor plan exists and belongs to same project
+        floor_plan = db.query(FloorPlan).filter(FloorPlan.id == start_point.floor_plan_id).first()
+        if not floor_plan:
+            logger.warning(f"Floor plan {start_point.floor_plan_id} not found")
+            raise HTTPException(status_code=404, detail="Floor plan not found")
+
+        if floor_plan.project_id != capture.project_id:
+            logger.warning(f"Floor plan {start_point.floor_plan_id} doesn't belong to project {capture.project_id}")
+            raise HTTPException(status_code=400, detail="Floor plan doesn't belong to this project")
+
+        # Update capture with start point and floor plan
+        capture.floor_plan_id = start_point.floor_plan_id
+        capture.start_point_x = start_point.start_point_x
+        capture.start_point_y = start_point.start_point_y
+        capture.status = 'start_point_set'
+
+        db.commit()
+        db.refresh(capture)
+
+        logger.info(f"Successfully set start point for capture {capture_id}")
+        return {
+            "message": "Start point set successfully",
+            "capture_id": capture_id,
+            "floor_plan_id": start_point.floor_plan_id,
+            "start_point": {
+                "x": start_point.start_point_x,
+                "y": start_point.start_point_y
+            }
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error setting start point for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to set start point: {str(e)}")
+
+@router.post("/{capture_id}/calibrate", response_model=CalibrationResponse)
+def calibrate_capture(
+    capture_id: int,
+    calibration: CalibrationRequest,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Calibrate the capture with grid line - Step 3 of MVP workflow."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} calibrating capture {capture_id}")
+    
+    try:
+        # Verify capture exists and has start point set
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            logger.warning(f"Capture {capture_id} not found for calibration")
+            raise HTTPException(status_code=404, detail="Capture not found")
+
+        if not capture.floor_plan_id or capture.start_point_x is None:
+            logger.warning(f"Capture {capture_id} doesn't have start point set")
+            raise HTTPException(status_code=400, detail="Start point must be set before calibration")
+
+        # Calculate grid line length in pixels
+        pixel_distance = math.sqrt(
+            (calibration.grid_point_2_x - calibration.grid_point_1_x) ** 2 +
+            (calibration.grid_point_2_y - calibration.grid_point_1_y) ** 2
+        )
+
+        # Calculate scale (pixels per meter)
+        if calibration.real_world_distance <= 0:
+            raise HTTPException(status_code=400, detail="Real world distance must be greater than 0")
+
+        scale_pixels_per_meter = pixel_distance / calibration.real_world_distance
+
+        # Calculate rotation angle
+        # Angle of the grid line relative to horizontal
+        angle_radians = math.atan2(
+            calibration.grid_point_2_y - calibration.grid_point_1_y,
+            calibration.grid_point_2_x - calibration.grid_point_1_x
+        )
+        rotation_degrees = math.degrees(angle_radians)
+
+        # Update capture with calibration data
+        capture.scale_pixels_per_meter = scale_pixels_per_meter
+        capture.rotation_degrees_offset = rotation_degrees
+        capture.status = 'calibrated'
+
+        db.commit()
+        db.refresh(capture)
+
+        logger.info(f"Successfully calibrated capture {capture_id} - Scale: {scale_pixels_per_meter:.2f} px/m, Rotation: {rotation_degrees:.2f}°")
+
+        return CalibrationResponse(
+            scale_pixels_per_meter=scale_pixels_per_meter,
+            rotation_degrees_offset=rotation_degrees,
+            grid_line_length_pixels=pixel_distance
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error calibrating capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to calibrate capture: {str(e)}")
+
+@router.get("/{capture_id}/status", response_model=CaptureStatusResponse)
+def get_capture_status(
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get detailed status of a capture including calibration data."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting status for capture {capture_id}")
+    
+    try:
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            logger.warning(f"Capture {capture_id} not found for status request")
+            raise HTTPException(status_code=404, detail="Capture not found")
+
+        logger.info(f"Retrieved status for capture {capture_id}: {capture.status}")
+        return capture
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving status for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve capture status: {str(e)}")
+
+
+
+@router.delete("/{capture_id}")
+async def delete_capture(  
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Delete a capture and all associated files - removes from both database and S3."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting deletion of capture {capture_id}")
+    
+    try:
+        # Verify capture exists
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            logger.warning(f"Capture {capture_id} not found for deletion")
+            raise HTTPException(status_code=404, detail="Capture not found")
+
+        # Get all files associated with this capture before deletion
+        files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
+        
+        # Track deletion statistics
+        files_deleted = 0
+        s3_deletion_errors = []
+        
+        # Delete files from S3 and database
+        for file in files:
+            try:
+                # Delete from S3 (now with await since function is async)
+                s3_deleted = await s3_manager.delete_file_by_s3_key(file.s3_key)  # ✅ Now has await
+                if s3_deleted:
+                    logger.info(f"Successfully deleted S3 file: {file.s3_key}")
+                else:
+                    logger.warning(f"Failed to delete S3 file: {file.s3_key}")
+                    s3_deletion_errors.append(file.s3_key)
+                
+                # Delete from database regardless of S3 result
+                db.delete(file)
+                files_deleted += 1
+                
+            except Exception as e:
+                logger.error(f"Error deleting file {file.s3_key}: {str(e)}")
+                s3_deletion_errors.append(file.s3_key)
+                # Still delete from database to maintain consistency
+                db.delete(file)
+                files_deleted += 1
+
+        # Delete the capture record
+        capture_name = capture.name
+        capture_status = capture.status
+        db.delete(capture)
+        
+        # Commit all deletions
+        db.commit()
+        
+        # Prepare response with deletion summary
+        response_data = {
+            "message": f"Capture '{capture_name}' deleted successfully",
+            "capture_id": capture_id,
+            "capture_name": capture_name,
+            "previous_status": capture_status,
+            "files_deleted": files_deleted,
+            "deleted_at": datetime.now().isoformat()
+        }
+        
+        # Add warnings if there were S3 deletion errors
+        if s3_deletion_errors:
+            response_data["warnings"] = {
+                "s3_deletion_errors": s3_deletion_errors,
+                "message": f"{len(s3_deletion_errors)} files failed to delete from S3 but were removed from database"
+            }
+            logger.warning(f"Capture {capture_id} deleted with {len(s3_deletion_errors)} S3 deletion errors")
+        
+        logger.info(f"Successfully deleted capture {capture_id} ('{capture_name}') with {files_deleted} files")
+        return response_data
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error deleting capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to delete capture: {str(e)}")
+
+
+
+@router.post("/{capture_id}/upload-calibrated", response_model=FileUploadResponse)
+async def upload_file_to_calibrated_capture(
+    capture_id: int,
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Upload files to a calibrated capture - Step 4 of MVP workflow with enhanced 500MB+ video handling."""
+    start_time = time.time()
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} uploading file '{file.filename}' to calibrated capture {capture_id}")
+    
+    try:
+        # Verify capture exists and is calibrated
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            logger.warning(f"Capture {capture_id} not found for file upload")
+            raise HTTPException(status_code=404, detail="Capture not found")
+
+        # Allow uploads if calibrated OR already has files uploaded
+        if capture.status not in ['calibrated', 'files_uploaded']:
+            logger.warning(f"Capture {capture_id} is not calibrated (status: {capture.status})")
+            raise HTTPException(
+                status_code=400, 
+                detail="Capture must be calibrated before uploading files"
+            )
+
         # Validate file extension for Insta360 files only
-        from settings import settings
         is_supported, file_category = settings.is_supported_file_extension(file.filename)
         if not is_supported:
-            logger.warning(f"Unsupported file type '{file.filename}' upload attempt by user {user_id}")
+            logger.warning(f"Unsupported file type '{file.filename}' upload attempt")
             raise HTTPException(
                 status_code=400, 
                 detail=f"Only Insta360 files are supported. Allowed extensions: {settings.insta360_photo_extensions + settings.insta360_video_extensions}"
@@ -299,41 +341,47 @@ async def upload_file_to_capture(
 
         logger.info(f"File '{file.filename}' validated as {file_category} type")
 
-        # Get the file size
-        file_size = 0
-        if hasattr(file, 'size') and file.size:
-            file_size = file.size
-        else:
-            # Estimate size by seeking to end
-            current_pos = file.file.tell() if hasattr(file.file, 'tell') else 0
-            try:
-                await file.seek(0, 2)  # Seek to end
-                file_size = file.file.tell() if hasattr(file.file, 'tell') else 0
-                await file.seek(current_pos)  # Reset to original position
-            except:
-                pass
-
-        logger.info(f"File size detected: {file_size / (1024*1024):.2f}MB")
-
-        # Validate file size early
-        if file_size > 0 and file_size > settings.max_file_size:
-            logger.warning(f"File size exceeded: {file_size / (1024*1024*1024):.2f}GB > {settings.max_file_size / (1024*1024*1024):.2f}GB")
-            raise HTTPException(
-                status_code=413, 
-                detail=f"File size ({file_size / (1024*1024*1024):.2f}GB) exceeds maximum allowed size of {settings.max_file_size / (1024*1024*1024):.2f}GB"
+        # 🚀 FIXED: Enhanced file size detection and 500MB+ video handling
+        file_size = await s3_manager.get_upload_file_size(file)
+        file_size_mb = file_size / (1024 * 1024)
+        
+        logger.info(f"Detected file size: {file_size_mb:.2f}MB for {file.filename}")
+        
+        # 🔧 FIX: Determine if this is a large video file requiring special handling
+        # The issue was that file_category should be "insta360_video", not just "video"
+        is_large_video = (
+            file_category == "insta360_video" and  # 🔧 FIXED: Check against the actual category returned
+            file_size > 500 * 1024 * 1024  # 500MB threshold
+        )
+        
+        # Log the decision process for debugging
+        logger.info(f"File category: {file_category}, File size: {file_size_mb:.2f}MB, Is large video: {is_large_video}")
+        
+        if is_large_video:
+            logger.info(f"Large video detected: {file.filename} ({file_size_mb:.2f}MB) - using optimized multipart upload")
+            
+            # Use enhanced multipart upload for large videos
+            upload_info = await s3_manager.upload_large_video_to_capture(
+                file, 
+                capture.project_id, 
+                capture_id, 
+                file_category,
+                file_size
             )
-
-        # Use the proper upload method that includes timing metrics
-        logger.info(f"Starting S3 upload for file '{file.filename}' to capture {capture_id}")
-        upload_start_time = time.time()
-        upload_info = await s3_manager.upload_file_to_capture(file, capture.project_id, capture_id, file_category)
-        upload_elapsed = time.time() - upload_start_time
+        else:
+            # Use existing upload method for smaller files
+            upload_method_reason = "small file" if file_size <= 500 * 1024 * 1024 else "not video"
+            logger.info(f"Standard upload for file: {file.filename} ({file_size_mb:.2f}MB) - reason: {upload_method_reason}")
+            upload_info = await s3_manager.upload_file_to_capture(
+                file, 
+                capture.project_id, 
+                capture_id, 
+                file_category
+            )
 
         if not upload_info:
             logger.error(f"S3 upload failed for file '{file.filename}' to capture {capture_id}")
             raise HTTPException(status_code=500, detail="Failed to upload file")
-
-        logger.info(f"S3 upload completed in {upload_elapsed:.2f}s for file '{file.filename}'")
 
         # Create file record in the database
         db_file = ProjectFile(
@@ -346,175 +394,234 @@ async def upload_file_to_capture(
             s3_url=upload_info["s3_url"]
         )
 
-        try:
-            db.add(db_file)
+        db.add(db_file)
+        db.commit()
+        db.refresh(db_file)
+
+        # Update status only if it's still 'calibrated'
+        if capture.status == 'calibrated':
+            capture.status = 'files_uploaded'
             db.commit()
-            db.refresh(db_file)
-            
-            total_elapsed = time.time() - start_time
-            logger.info(f"Successfully uploaded file '{file.filename}' to capture {capture_id} in {total_elapsed:.2f}s total (S3: {upload_elapsed:.2f}s)")
-            return upload_info  # Return upload info with performance metrics
-            
-        except Exception as e:
-            logger.error(f"Database error saving file metadata for '{file.filename}': {str(e)}")
-            raise HTTPException(status_code=500, detail=f"Failed to save file metadata: {str(e)}")
-            
+            logger.info(f"Updated capture {capture_id} status to 'files_uploaded'")
+
+        total_elapsed = time.time() - start_time
+        upload_method = "large_video_multipart" if is_large_video else "standard"
+        
+        logger.info(f"Successfully uploaded file '{file.filename}' ({file_size_mb:.2f}MB) to capture {capture_id} in {total_elapsed:.2f}s using {upload_method} method")
+        
+        # Add upload method info to response
+        upload_info["upload_method"] = upload_method
+        upload_info["is_large_video"] = is_large_video
+        
+        return upload_info
+
     except HTTPException:
         raise
     except Exception as e:
         total_elapsed = time.time() - start_time
         logger.error(f"Unexpected error uploading file '{file.filename}' to capture {capture_id} after {total_elapsed:.2f}s: {str(e)}")
         raise HTTPException(status_code=500, detail=f"File upload failed: {str(e)}")
+
+    
 @router.get("/{capture_id}/files", response_model=List[FileResponse])
-def get_capture_files(
+def get_calibrated_capture_files(
     capture_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Get all files for a specific capture."""
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting files for capture {capture_id}")
+    """Get all files uploaded to a calibrated capture."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting files for calibrated capture {capture_id}")
     
     try:
+        # Verify capture exists and is calibrated or has files uploaded
         capture = db.query(Capture).filter(Capture.id == capture_id).first()
         if not capture:
             logger.warning(f"Capture {capture_id} not found for files request by user {user_id}")
             raise HTTPException(status_code=404, detail="Capture not found")
-        
+
+        if capture.status not in ['calibrated', 'files_uploaded', 'completed']:
+            logger.warning(f"Capture {capture_id} is not in appropriate status for file retrieval (status: {capture.status})")
+            raise HTTPException(status_code=400, detail="Capture must be calibrated or have files uploaded to retrieve files")
+
+        # Get all files associated with this capture
         files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
-        logger.info(f"Retrieved {len(files)} files for capture {capture_id}")
+        
+        logger.info(f"Retrieved {len(files)} files for calibrated capture {capture_id} ('{capture.name}')")
         return files
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error retrieving files for capture {capture_id}: {str(e)}")
+        logger.error(f"Error retrieving files for calibrated capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve files: {str(e)}")
-# Add this to your captures.py to improve file type detection
 
-@router.get("/{capture_id}/files/images", response_model=List[FileResponse])
-def get_capture_images(
+# ============ WORKFLOW VALIDATION ENDPOINTS ============
+
+@router.get("/{capture_id}/workflow-status")
+def get_capture_workflow_status(
     capture_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Get all Insta360 photo files (.insp) for a specific capture."""
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting image files for capture {capture_id}")
+    """Get comprehensive workflow status for a capture."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting workflow status for capture {capture_id}")
     
     try:
         capture = db.query(Capture).filter(Capture.id == capture_id).first()
         if not capture:
-            logger.warning(f"Capture {capture_id} not found for images request by user {user_id}")
+            logger.warning(f"Capture {capture_id} not found for workflow status")
             raise HTTPException(status_code=404, detail="Capture not found")
-        
-        # Only Insta360 photo files (.insp)
-        files = db.query(ProjectFile).filter(
-            ProjectFile.capture_id == capture_id
-        ).all()
-        
-        # Filter to include only .insp files
-        image_files = [f for f in files if f.file_name.lower().endswith('.insp')]
-        
-        logger.info(f"Retrieved {len(image_files)} image files out of {len(files)} total files for capture {capture_id}")
-        return image_files
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving image files for capture {capture_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve image files: {str(e)}")
 
-@router.get("/{capture_id}/files/videos", response_model=List[FileResponse])
-def get_capture_videos(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Get all Insta360 video files (.insv) for a specific capture."""
-    user_id = current_user.get('user_id', 'unknown')
-    logger.info(f"User {user_id} requesting video files for capture {capture_id}")
-    
-    try:
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            logger.warning(f"Capture {capture_id} not found for videos request by user {user_id}")
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        # Only Insta360 video files (.insv)
-        files = db.query(ProjectFile).filter(
-            ProjectFile.capture_id == capture_id
-        ).all()
-        
-        # Filter to include only .insv files
-        video_files = [f for f in files if f.file_name.lower().endswith('.insv')]
-        
-        logger.info(f"Retrieved {len(video_files)} video files out of {len(files)} total files for capture {capture_id}")
-        return video_files
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving video files for capture {capture_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve video files: {str(e)}")
+        # Get floor plan info if set
+        floor_plan = None
+        if capture.floor_plan_id:
+            floor_plan = db.query(FloorPlan).filter(FloorPlan.id == capture.floor_plan_id).first()
 
+        # Get file count
+        file_count = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).count()
 
+        # Determine workflow steps completed
+        steps_completed = {
+            "initialized": True,  # If capture exists, it's initialized
+            "floor_plan_selected": capture.floor_plan_id is not None,
+            "start_point_set": capture.start_point_x is not None and capture.start_point_y is not None,
+            "calibrated": capture.scale_pixels_per_meter is not None,
+            "files_uploaded": file_count > 0
+        }
 
-# FOR captures.py - CORRECTED file delete endpoint
-@router.delete("/{capture_id}/files/{file_id}", status_code=204)
-async def delete_capture_file(
-    capture_id: int,
-    file_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Delete a specific file from a capture - includes S3 cleanup."""
-    file_record = db.query(ProjectFile).filter(
-        ProjectFile.id == file_id,
-        ProjectFile.capture_id == capture_id
-    ).first()
-    
-    if not file_record:
-        raise HTTPException(status_code=404, detail="File not found")
-    
-    logger.info(f"Deleting file {file_id} ({file_record.file_name}) from capture {capture_id}")
-    
-    try:
-        # Store S3 key and filename before deleting from DB
-        s3_key = file_record.s3_key
-        filename = file_record.file_name
-        
-        # Delete from database
-        db.delete(file_record)
-        
-        # Flush changes but don't commit yet
-        db.flush()
-        
-        # Delete from S3 if key exists
-        if s3_key:
-            try:
-                # Use safe delete method that checks existence first
-                await s3_manager.delete_file_by_s3_key(s3_key)
-                logger.info(f"Deleted S3 object: {s3_key}")
-            except Exception as s3_error:
-                logger.error(f"S3 delete failed for {s3_key}: {str(s3_error)}")
-                db.rollback()
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Failed to delete file from S3: {str(s3_error)}"
-                )
+        # Calculate completion percentage
+        total_steps = len(steps_completed)
+        completed_steps = sum(steps_completed.values())
+        completion_percentage = (completed_steps / total_steps) * 100
+
+        # Determine next step
+        next_step = None
+        if not steps_completed["floor_plan_selected"]:
+            next_step = "Select floor plan and set start point"
+        elif not steps_completed["start_point_set"]:
+            next_step = "Set start point on floor plan"
+        elif not steps_completed["calibrated"]:
+            next_step = "Calibrate with grid line measurement"
+        elif not steps_completed["files_uploaded"]:
+            next_step = "Upload Insta360 files"
         else:
-            logger.warning(f"File {filename} has no S3 key, skipping S3 cleanup")
+            next_step = "Ready for processing"
+
+        logger.info(f"Workflow status for capture {capture_id}: {completion_percentage:.0f}% complete")
+
+        return {
+            "capture_id": capture_id,
+            "status": capture.status,
+            "completion_percentage": completion_percentage,
+            "steps_completed": steps_completed,
+            "next_step": next_step,
+            "floor_plan": {
+                "id": floor_plan.id if floor_plan else None,
+                "name": floor_plan.name if floor_plan else None,
+                "s3_url": floor_plan.s3_url if floor_plan else None
+            } if floor_plan else None,
+            "start_point": {
+                "x": capture.start_point_x,
+                "y": capture.start_point_y
+            } if capture.start_point_x is not None else None,
+            "calibration": {
+                "scale_pixels_per_meter": capture.scale_pixels_per_meter,
+                "rotation_degrees_offset": capture.rotation_degrees_offset
+            } if capture.scale_pixels_per_meter is not None else None,
+            "file_count": file_count,
+            "ready_for_processing": all(steps_completed.values())
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting workflow status for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to get workflow status: {str(e)}")
+
+@router.post("/{capture_id}/complete-workflow")
+def complete_capture_workflow(
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Mark a capture workflow as complete and ready for processing."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} completing workflow for capture {capture_id}")
+    
+    try:
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            logger.warning(f"Capture {capture_id} not found for workflow completion")
+            raise HTTPException(status_code=404, detail="Capture not found")
+
+        # Validate all workflow steps are completed
+        if not capture.floor_plan_id:
+            raise HTTPException(status_code=400, detail="Floor plan must be selected")
         
-        # Commit transaction
+        if capture.start_point_x is None or capture.start_point_y is None:
+            raise HTTPException(status_code=400, detail="Start point must be set")
+        
+        if capture.scale_pixels_per_meter is None:
+            raise HTTPException(status_code=400, detail="Capture must be calibrated")
+
+        # Check if files are uploaded
+        file_count = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).count()
+        if file_count == 0:
+            raise HTTPException(status_code=400, detail="At least one file must be uploaded")
+
+        # Update status to ready for processing
+        capture.status = 'ready_for_processing'
         db.commit()
-        logger.info(f"Successfully deleted file {filename} (ID: {file_id})")
+
+        logger.info(f"Successfully completed workflow for capture {capture_id}")
+
+        return {
+            "message": "Capture workflow completed successfully",
+            "capture_id": capture_id,
+            "status": "ready_for_processing",
+            "ready_for_processing": True
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error completing workflow for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to complete workflow: {str(e)}")
+    
+    
+    
+@router.get("/floor-plan/{floor_plan_id}", response_model=Optional[CaptureResponse])
+def get_capture_by_floor_plan(
+    floor_plan_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get the capture associated with a specific floor plan ID, or null if no capture exists."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting capture for floor plan {floor_plan_id}")
+    
+    try:
+        # Verify floor plan exists first
+        floor_plan = db.query(FloorPlan).filter(FloorPlan.id == floor_plan_id).first()
+        if not floor_plan:
+            logger.warning(f"Floor plan {floor_plan_id} not found")
+            raise HTTPException(status_code=404, detail="Floor plan not found")
         
-        return None
+        # Find capture associated with this floor plan
+        capture = db.query(Capture).filter(Capture.floor_plan_id == floor_plan_id).first()
+        
+        if capture:
+            logger.info(f"Found capture {capture.id} ('{capture.name}') associated with floor plan {floor_plan_id}")
+            return capture
+        else:
+            logger.info(f"No capture found associated with floor plan {floor_plan_id}")
+            return None
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error deleting file {file_id}: {str(e)}")
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to delete file: {str(e)}")
+        logger.error(f"Error retrieving capture for floor plan {floor_plan_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve capture: {str(e)}")

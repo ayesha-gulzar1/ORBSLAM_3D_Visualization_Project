@@ -37,10 +37,6 @@ class CaptureBase(BaseModel):
 class CaptureCreate(CaptureBase):
     pass
 
-class CaptureUpdate(BaseModel):
-    name: Optional[str] = None
-    description: Optional[str] = None
-    capture_date: Optional[datetime] = None
 
 class CaptureResponse(BaseModel):
     id: int
@@ -68,19 +64,6 @@ class FileResponse(BaseModel):
     class Config:
         from_attributes = True
 
-# File Upload Response (includes timing info)
-class FileUploadResponse(BaseModel):
-    original_filename: str = Field(..., description="Original filename of the uploaded file")
-    content_type: str = Field(..., description="MIME type of the file")
-    size: int = Field(..., description="File size in bytes")
-    s3_key: str = Field(..., description="S3 key/path where file is stored")
-    s3_url: str = Field(..., description="Pre-signed URL to access the file")
-    upload_time_seconds: float = Field(..., description="Total upload time in seconds")
-    s3_upload_time_seconds: float = Field(..., description="Time spent uploading to S3 in seconds")
-    upload_speed_mbps: float = Field(..., description="Upload speed in MB/s")
-
-    class Config:
-        from_attributes = True
 
 # Directory Models (keeping for S3 structure)
 class DirectoryResponse(BaseModel):
@@ -91,3 +74,29 @@ class DirectoryResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+
+
+# Enhanced File Upload Response (backwards compatible with new large video fields)
+class FileUploadResponse(BaseModel):
+    original_filename: str = Field(..., description="Original filename of the uploaded file")
+    content_type: str = Field(..., description="MIME type of the file")
+    size: int = Field(..., description="File size in bytes")
+    s3_key: str = Field(..., description="S3 key/path where file is stored")
+    s3_url: str = Field(..., description="Pre-signed URL to access the file")
+    upload_time_seconds: float = Field(..., description="Total upload time in seconds")
+    s3_upload_time_seconds: float = Field(..., description="Time spent uploading to S3 in seconds")
+    upload_speed_mbps: float = Field(..., description="Upload speed in MB/s")
+    
+    # New optional fields for large video handling (backwards compatible)
+    upload_method: Optional[str] = Field(None, description="Upload method used (standard, large_video_multipart)")
+    is_large_video: Optional[bool] = Field(None, description="Whether this was processed as a large video file")
+    parts_count: Optional[int] = Field(None, description="Number of parts used in multipart upload (for large videos)")
+    chunk_size_mb: Optional[float] = Field(None, description="Chunk size used in MB (for multipart uploads)")
+
+    class Config:
+        from_attributes = True
+        
+        
+        

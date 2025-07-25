@@ -1,6 +1,7 @@
 from pydantic_settings import BaseSettings
 from typing import Optional
 from dotenv import load_dotenv
+import os
 
 load_dotenv()
 
@@ -34,6 +35,7 @@ class Settings(BaseSettings):
     insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
     insta360_video_extensions: list[str] = [".insv"]  # Insta360 video files
     
+  
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """
         Check if a file extension is supported and return the file category.
@@ -54,6 +56,18 @@ class Settings(BaseSettings):
             return True, "insta360_video"
         else:
             return False, ""
+    
+    def get_sdk_bin_path(self) -> str:
+        """Get the SDK bin directory path"""
+        return os.path.join(self.insta360_sdk_path, "MediaSDK", "bin")
+    
+    def get_temp_dir(self) -> str:
+        """Get the temporary directory for processing"""
+        if self.insta360_temp_dir:
+            return self.insta360_temp_dir
+        else:
+            import tempfile
+            return tempfile.gettempdir()
 
     @property
     def database_url(self) -> str:

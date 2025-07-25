@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, text, Boolean, Text
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, text, Boolean, Text, Float
 from sqlalchemy import func
 from datetime import datetime
 from database import Base
@@ -24,9 +24,23 @@ class Project(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True)
-    description = Column(Text)  # Added description field
+    description = Column(Text)
     location = Column(String)
-    s3_base_path = Column(String)  # Base S3 path for this project (projects/{id}/)
+    s3_base_path = Column(String)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+class FloorPlan(Base):
+    __tablename__ = "floor_plans"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
+    name = Column(String, index=True)
+    description = Column(Text)
+    s3_key = Column(String)  # S3 key for floor plan image
+    s3_url = Column(String)  # Public URL for floor plan image
+    width_pixels = Column(Integer)  # Image width in pixels
+    height_pixels = Column(Integer)  # Image height in pixels
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -35,22 +49,34 @@ class Capture(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
+    floor_plan_id = Column(Integer, ForeignKey("floor_plans.id", ondelete="SET NULL"), nullable=True)
     name = Column(String, index=True)
     description = Column(Text)
     capture_date = Column(DateTime(timezone=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
+    # Calibration fields for MVP
+    status = Column(String, default='pending')  # pending, calibrated, processing, complete, failed
+    start_point_x = Column(Float, nullable=True)  # Start point X coordinate on floor plan
+    start_point_y = Column(Float, nullable=True)  # Start point Y coordinate on floor plan
+    scale_pixels_per_meter = Column(Float, nullable=True)  # Calculated scale from calibration
+    rotation_degrees_offset = Column(Float, nullable=True)  # Rotation offset for path alignment
+    
+    # S3 keys for processed data
+    raw_video_s3_key_lens1 = Column(String, nullable=True)  # Raw video lens 1
+    raw_video_s3_key_lens2 = Column(String, nullable=True)  # Raw video lens 2
+    processed_path_s3_key = Column(String, nullable=True)  # Final processed path JSON
 
 class ProjectFile(Base):
     __tablename__ = "project_files"
 
     id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
-    capture_id = Column(Integer, ForeignKey("captures.id", ondelete="CASCADE"))  # Link to capture
-    file_name = Column(String)  # Original file name
-    file_type = Column(String)  # MIME type
-    file_size = Column(Integer)  # Size in bytes
-    s3_key = Column(String)  # Full S3 key including prefix
-    s3_url = Column(String)  # Pre-signed URL or direct S3 URL
+    capture_id = Column(Integer, ForeignKey("captures.id", ondelete="CASCADE"), nullable=True)
+    floor_plan_id = Column(Integer, ForeignKey("floor_plans.id", ondelete="CASCADE"), nullable=True)
+    file_name = Column(String)
+    file_type = Column(String)
+    file_size = Column(Integer)
+    s3_key = Column(String)
+    s3_url = Column(String)
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
-   

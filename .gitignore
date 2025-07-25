@@ -1,5 +1,5 @@
 ﻿venv/
-linux-sdk/
+# sdk/
 __pycache__/
 *.dll
 *.exe

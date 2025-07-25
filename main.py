@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
-from api import users, projects, captures
+from api import users, projects, captures,floorplans
 from database import engine
 import tables
 
@@ -13,7 +13,6 @@ app = FastAPI(
     debug=True,
     title="AiBimz API",
     description="API for AiBimZ - Your A to Z solution for AI-powered project monitoring",
-    version="1.0.0",
     openapi_url="/api/openapi.json",
 )
 
@@ -30,3 +29,4 @@ app.add_middleware(
 app.include_router(users.router)
 app.include_router(projects.router)
 app.include_router(captures.router)
+app.include_router(floorplans.router)

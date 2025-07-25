@@ -322,7 +322,7 @@
           "projects"
         ],
         "summary": "Delete Project",
-        "description": "Delete a project and all its captures and files.",
+        "description": "Delete a project and cascade delete all related data:\n- All captures and their files\n- All S3 objects under projects/{project_id}/\n- All database records (files, captures, project)\n\nThis operation is transactional and will rollback on any failure.",
         "operationId": "delete_project_projects__project_id__delete",
         "security": [
           {
@@ -341,15 +341,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-
-                }
-              }
-            }
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -364,14 +357,14 @@
         }
       }
     },
-    "/projects/{project_id}/summary": {
-      "get": {
+    "/captures/initialize": {
+      "post": {
         "tags": [
-          "projects"
+          "captures"
         ],
-        "summary": "Get Project Summary",
-        "description": "Get project summary with capture and file counts.",
-        "operationId": "get_project_summary_projects__project_id__summary_get",
+        "summary": "Initialize Capture",
+        "description": "Initialize a new capture workflow - Step 1 of MVP workflow.",
+        "operationId": "initialize_capture_captures_initialize_post",
         "security": [
           {
             "HTTPBearer": []
@@ -380,11 +373,29 @@
         "parameters": [
           {
             "name": "project_id",
-            "in": "path",
+            "in": "query",
             "required": true,
             "schema": {
               "type": "integer",
               "title": "Project Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "title": "Description"
             }
           }
         ],
@@ -394,7 +405,7 @@
             "content": {
               "application/json": {
                 "schema": {
-
+                  "$ref": "#/components/schemas/CaptureInitializeResponse"
                 }
               }
             }
@@ -412,14 +423,14 @@
         }
       }
     },
-    "/projects/{project_id}/captures": {
-      "post": {
+    "/captures/{capture_id}/start-point": {
+      "put": {
         "tags": [
-          "projects"
+          "captures"
         ],
-        "summary": "Create Capture",
-        "description": "Create a new capture within a project.",
-        "operationId": "create_capture_projects__project_id__captures_post",
+        "summary": "Set Capture Start Point",
+        "description": "Set the start point for a capture - Step 2 of MVP workflow.",
+        "operationId": "set_capture_start_point_captures__capture_id__start_point_put",
         "security": [
           {
             "HTTPBearer": []
@@ -427,12 +438,12 @@
         ],
         "parameters": [
           {
-            "name": "project_id",
+            "name": "capture_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "integer",
-              "title": "Project Id"
+              "title": "Capture Id"
             }
           }
         ],
@@ -441,7 +452,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CaptureCreate"
+                "$ref": "#/components/schemas/StartPointRequest"
               }
             }
           }
@@ -452,57 +463,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CaptureResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "tags": [
-          "projects"
-        ],
-        "summary": "Get Project Captures",
-        "description": "Get all captures for a project.",
-        "operationId": "get_project_captures_projects__project_id__captures_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "project_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Project Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/CaptureResponse"
-                  },
-                  "title": "Response Get Project Captures Projects  Project Id  Captures Get"
+
                 }
               }
             }
@@ -520,14 +481,14 @@
         }
       }
     },
-    "/projects/{project_id}/files": {
-      "get": {
+    "/captures/{capture_id}/calibrate": {
+      "post": {
         "tags": [
-          "projects"
+          "captures"
         ],
-        "summary": "Get Project Files",
-        "description": "Get all files associated with a project.",
-        "operationId": "get_project_files_projects__project_id__files_get",
+        "summary": "Calibrate Capture",
+        "description": "Calibrate the capture with grid line - Step 3 of MVP workflow.",
+        "operationId": "calibrate_capture_captures__capture_id__calibrate_post",
         "security": [
           {
             "HTTPBearer": []
@@ -535,26 +496,32 @@
         ],
         "parameters": [
           {
-            "name": "project_id",
+            "name": "capture_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "integer",
-              "title": "Project Id"
+              "title": "Capture Id"
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrationRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/FileResponse"
-                  },
-                  "title": "Response Get Project Files Projects  Project Id  Files Get"
+                  "$ref": "#/components/schemas/CalibrationResponse"
                 }
               }
             }
@@ -572,66 +539,14 @@
         }
       }
     },
-    "/projects/{project_id}/directories": {
-      "get": {
-        "tags": [
-          "projects"
-        ],
-        "summary": "Get Project Directories",
-        "description": "Get all directories associated with a project.",
-        "operationId": "get_project_directories_projects__project_id__directories_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "project_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Project Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DirectoryResponse"
-                  },
-                  "title": "Response Get Project Directories Projects  Project Id  Directories Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/captures/": {
+    "/captures/{capture_id}/status": {
       "get": {
         "tags": [
           "captures"
         ],
-        "summary": "Get Recent Captures",
-        "description": "Get recent captures across all projects.",
-        "operationId": "get_recent_captures_captures__get",
+        "summary": "Get Capture Status",
+        "description": "Get detailed status of a capture including calibration data.",
+        "operationId": "get_capture_status_captures__capture_id__status_get",
         "security": [
           {
             "HTTPBearer": []
@@ -639,13 +554,12 @@
         ],
         "parameters": [
           {
-            "name": "limit",
-            "in": "query",
-            "required": false,
+            "name": "capture_id",
+            "in": "path",
+            "required": true,
             "schema": {
               "type": "integer",
-              "default": 10,
-              "title": "Limit"
+              "title": "Capture Id"
             }
           }
         ],
@@ -655,7 +569,7 @@
             "content": {
               "application/json": {
                 "schema": {
-
+                  "$ref": "#/components/schemas/CaptureStatusResponse"
                 }
               }
             }
@@ -674,115 +588,13 @@
       }
     },
     "/captures/{capture_id}": {
-      "get": {
-        "tags": [
-          "captures"
-        ],
-        "summary": "Get Capture By Id",
-        "description": "Get a capture by its ID.",
-        "operationId": "get_capture_by_id_captures__capture_id__get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "capture_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Capture Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CaptureResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "captures"
-        ],
-        "summary": "Update Capture By Id",
-        "description": "Update a capture by its ID.",
-        "operationId": "update_capture_by_id_captures__capture_id__put",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "capture_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Capture Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CaptureUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CaptureResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
       "delete": {
         "tags": [
           "captures"
         ],
-        "summary": "Delete Capture By Id",
-        "description": "Delete a capture and all its files.",
-        "operationId": "delete_capture_by_id_captures__capture_id__delete",
+        "summary": "Delete Capture",
+        "description": "Delete a capture and all associated files - removes from both database and S3.",
+        "operationId": "delete_capture_captures__capture_id__delete",
         "security": [
           {
             "HTTPBearer": []
@@ -823,62 +635,14 @@
         }
       }
     },
-    "/captures/{capture_id}/summary": {
-      "get": {
-        "tags": [
-          "captures"
-        ],
-        "summary": "Get Capture Summary",
-        "description": "Get detailed capture summary with file breakdown.",
-        "operationId": "get_capture_summary_captures__capture_id__summary_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "capture_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Capture Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/captures/{capture_id}/upload": {
+    "/captures/{capture_id}/upload-calibrated": {
       "post": {
         "tags": [
           "captures"
         ],
-        "summary": "Upload File To Capture",
-        "description": "Upload a file to a specific capture.",
-        "operationId": "upload_file_to_capture_captures__capture_id__upload_post",
+        "summary": "Upload File To Calibrated Capture",
+        "description": "Upload files to a calibrated capture - Step 4 of MVP workflow with enhanced 500MB+ video handling.",
+        "operationId": "upload_file_to_calibrated_capture_captures__capture_id__upload_calibrated_post",
         "security": [
           {
             "HTTPBearer": []
@@ -900,7 +664,7 @@
           "content": {
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/Body_upload_file_to_capture_captures__capture_id__upload_post"
+                "$ref": "#/components/schemas/Body_upload_file_to_calibrated_capture_captures__capture_id__upload_calibrated_post"
               }
             }
           }
@@ -934,9 +698,9 @@
         "tags": [
           "captures"
         ],
-        "summary": "Get Capture Files",
-        "description": "Get all files for a specific capture.",
-        "operationId": "get_capture_files_captures__capture_id__files_get",
+        "summary": "Get Calibrated Capture Files",
+        "description": "Get all files uploaded to a calibrated capture.",
+        "operationId": "get_calibrated_capture_files_captures__capture_id__files_get",
         "security": [
           {
             "HTTPBearer": []
@@ -963,7 +727,7 @@
                   "items": {
                     "$ref": "#/components/schemas/FileResponse"
                   },
-                  "title": "Response Get Capture Files Captures  Capture Id  Files Get"
+                  "title": "Response Get Calibrated Capture Files Captures  Capture Id  Files Get"
                 }
               }
             }
@@ -981,14 +745,14 @@
         }
       }
     },
-    "/captures/{capture_id}/files/images": {
+    "/captures/{capture_id}/workflow-status": {
       "get": {
         "tags": [
           "captures"
         ],
-        "summary": "Get Capture Images",
-        "description": "Get all Insta360 photo files (.insp) for a specific capture.",
-        "operationId": "get_capture_images_captures__capture_id__files_images_get",
+        "summary": "Get Capture Workflow Status",
+        "description": "Get comprehensive workflow status for a capture.",
+        "operationId": "get_capture_workflow_status_captures__capture_id__workflow_status_get",
         "security": [
           {
             "HTTPBearer": []
@@ -1011,11 +775,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/FileResponse"
-                  },
-                  "title": "Response Get Capture Images Captures  Capture Id  Files Images Get"
+
                 }
               }
             }
@@ -1033,14 +793,62 @@
         }
       }
     },
-    "/captures/{capture_id}/files/videos": {
+    "/captures/{capture_id}/complete-workflow": {
+      "post": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "Complete Capture Workflow",
+        "description": "Mark a capture workflow as complete and ready for processing.",
+        "operationId": "complete_capture_workflow_captures__capture_id__complete_workflow_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "capture_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Capture Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/captures/floor-plan/{floor_plan_id}": {
       "get": {
         "tags": [
           "captures"
         ],
-        "summary": "Get Capture Videos",
-        "description": "Get all Insta360 video files (.insv) for a specific capture.",
-        "operationId": "get_capture_videos_captures__capture_id__files_videos_get",
+        "summary": "Get Capture By Floor Plan",
+        "description": "Get the capture associated with a specific floor plan ID, or null if no capture exists.",
+        "operationId": "get_capture_by_floor_plan_captures_floor_plan__floor_plan_id__get",
         "security": [
           {
             "HTTPBearer": []
@@ -1048,12 +856,12 @@
         ],
         "parameters": [
           {
-            "name": "capture_id",
+            "name": "floor_plan_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "integer",
-              "title": "Capture Id"
+              "title": "Floor Plan Id"
             }
           }
         ],
@@ -1063,11 +871,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/FileResponse"
-                  },
-                  "title": "Response Get Capture Videos Captures  Capture Id  Files Videos Get"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/CaptureResponse"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Capture By Floor Plan Captures Floor Plan  Floor Plan Id  Get"
                 }
               }
             }
@@ -1085,14 +897,223 @@
         }
       }
     },
-    "/captures/{capture_id}/files/{file_id}": {
+    "/floor-plans/projects/{project_id}/floor-plans": {
+      "get": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Get Project Floor Plans",
+        "description": "Get all floor plans for a project.",
+        "operationId": "get_project_floor_plans_floor_plans_projects__project_id__floor_plans_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FloorPlanResponse"
+                  },
+                  "title": "Response Get Project Floor Plans Floor Plans Projects  Project Id  Floor Plans Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Create Floor Plan",
+        "description": "Upload and create a new floor plan for a project.",
+        "operationId": "create_floor_plan_floor_plans_projects__project_id__floor_plans_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_create_floor_plan_floor_plans_projects__project_id__floor_plans_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/floor-plans/floor-plans/{floor_plan_id}": {
+      "get": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Get Floor Plan",
+        "description": "Get a specific floor plan by ID.",
+        "operationId": "get_floor_plan_floor_plans_floor_plans__floor_plan_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "floor_plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Floor Plan Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Update Floor Plan",
+        "description": "Update a floor plan and optionally replace its file.",
+        "operationId": "update_floor_plan_floor_plans_floor_plans__floor_plan_id__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "floor_plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Floor Plan Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_update_floor_plan_floor_plans_floor_plans__floor_plan_id__put"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorPlanResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
-          "captures"
+          "floor-plans"
         ],
-        "summary": "Delete Capture File",
-        "description": "Delete a specific file from a capture.",
-        "operationId": "delete_capture_file_captures__capture_id__files__file_id__delete",
+        "summary": "Delete Floor Plan",
+        "description": "Delete a floor plan and its associated files from S3.",
+        "operationId": "delete_floor_plan_floor_plans_floor_plans__floor_plan_id__delete",
         "security": [
           {
             "HTTPBearer": []
@@ -1100,82 +1121,18 @@
         ],
         "parameters": [
           {
-            "name": "capture_id",
+            "name": "floor_plan_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "integer",
-              "title": "Capture Id"
-            }
-          },
-          {
-            "name": "file_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "File Id"
+              "title": "Floor Plan Id"
             }
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/captures/{capture_id}/stats": {
-      "get": {
-        "tags": [
-          "captures"
-        ],
-        "summary": "Get Capture Stats",
-        "description": "Get statistics for a capture (file counts, total size, etc.).",
-        "operationId": "get_capture_stats_captures__capture_id__stats_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "capture_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Capture Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-
-                }
-              }
-            }
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -1193,7 +1150,71 @@
   },
   "components": {
     "schemas": {
-      "Body_upload_file_to_capture_captures__capture_id__upload_post": {
+      "Body_create_floor_plan_floor_plans_projects__project_id__floor_plans_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "name"
+        ],
+        "title": "Body_create_floor_plan_floor_plans_projects__project_id__floor_plans_post"
+      },
+      "Body_update_floor_plan_floor_plans_floor_plans__floor_plan_id__put": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "new_file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "binary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New File"
+          }
+        },
+        "type": "object",
+        "title": "Body_update_floor_plan_floor_plans_floor_plans__floor_plan_id__put"
+      },
+      "Body_upload_file_to_calibrated_capture_captures__capture_id__upload_calibrated_post": {
         "properties": {
           "file": {
             "type": "string",
@@ -1205,40 +1226,105 @@
         "required": [
           "file"
         ],
-        "title": "Body_upload_file_to_capture_captures__capture_id__upload_post"
+        "title": "Body_upload_file_to_calibrated_capture_captures__capture_id__upload_calibrated_post"
       },
-      "CaptureCreate": {
+      "CalibrationRequest": {
         "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name",
-            "description": "Name of the capture"
+          "grid_point_1_x": {
+            "type": "number",
+            "title": "Grid Point 1 X",
+            "description": "First grid point X coordinate"
           },
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description",
-            "description": "Description of the capture"
+          "grid_point_1_y": {
+            "type": "number",
+            "title": "Grid Point 1 Y",
+            "description": "First grid point Y coordinate"
           },
-          "capture_date": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Capture Date",
-            "description": "Date and time of the capture"
+          "grid_point_2_x": {
+            "type": "number",
+            "title": "Grid Point 2 X",
+            "description": "Second grid point X coordinate"
+          },
+          "grid_point_2_y": {
+            "type": "number",
+            "title": "Grid Point 2 Y",
+            "description": "Second grid point Y coordinate"
+          },
+          "real_world_distance": {
+            "type": "number",
+            "title": "Real World Distance",
+            "description": "Real world distance between grid points in meters"
           }
         },
         "type": "object",
         "required": [
-          "name",
-          "capture_date"
+          "grid_point_1_x",
+          "grid_point_1_y",
+          "grid_point_2_x",
+          "grid_point_2_y",
+          "real_world_distance"
         ],
-        "title": "CaptureCreate"
+        "title": "CalibrationRequest"
+      },
+      "CalibrationResponse": {
+        "properties": {
+          "scale_pixels_per_meter": {
+            "type": "number",
+            "title": "Scale Pixels Per Meter",
+            "description": "Calculated scale in pixels per meter"
+          },
+          "rotation_degrees_offset": {
+            "type": "number",
+            "title": "Rotation Degrees Offset",
+            "description": "Calculated rotation offset in degrees"
+          },
+          "grid_line_length_pixels": {
+            "type": "number",
+            "title": "Grid Line Length Pixels",
+            "description": "Length of grid line in pixels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scale_pixels_per_meter",
+          "rotation_degrees_offset",
+          "grid_line_length_pixels"
+        ],
+        "title": "CalibrationResponse"
+      },
+      "CaptureInitializeResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "integer",
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "status",
+          "created_at"
+        ],
+        "title": "CaptureInitializeResponse"
       },
       "CaptureResponse": {
         "properties": {
@@ -1287,77 +1373,99 @@
         ],
         "title": "CaptureResponse"
       },
-      "CaptureUpdate": {
+      "CaptureStatusResponse": {
         "properties": {
-          "name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Name"
-          },
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
-          },
-          "capture_date": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Capture Date"
-          }
-        },
-        "type": "object",
-        "title": "CaptureUpdate"
-      },
-      "DirectoryResponse": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name",
-            "description": "Name of the directory"
-          },
-          "path": {
-            "type": "string",
-            "title": "Path",
-            "description": "Full path of the directory"
-          },
-          "type": {
-            "type": "string",
-            "title": "Type",
-            "description": "Type of directory (pictures/videos)"
+          "id": {
+            "type": "integer",
+            "title": "Id"
           },
           "project_id": {
             "type": "integer",
-            "title": "Project Id",
-            "description": "ID of the project this directory belongs to"
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "floor_plan_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Floor Plan Id"
+          },
+          "start_point_x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Point X"
+          },
+          "start_point_y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Point Y"
+          },
+          "scale_pixels_per_meter": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale Pixels Per Meter"
+          },
+          "rotation_degrees_offset": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotation Degrees Offset"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
           }
         },
         "type": "object",
         "required": [
+          "id",
+          "project_id",
           "name",
-          "path",
-          "type",
-          "project_id"
+          "status",
+          "floor_plan_id",
+          "start_point_x",
+          "start_point_y",
+          "scale_pixels_per_meter",
+          "rotation_degrees_offset",
+          "created_at"
         ],
-        "title": "DirectoryResponse"
+        "title": "CaptureStatusResponse"
       },
       "FileResponse": {
         "properties": {
@@ -1454,6 +1562,54 @@
             "type": "number",
             "title": "Upload Speed Mbps",
             "description": "Upload speed in MB/s"
+          },
+          "upload_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Method",
+            "description": "Upload method used (standard, large_video_multipart)"
+          },
+          "is_large_video": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Large Video",
+            "description": "Whether this was processed as a large video file"
+          },
+          "parts_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parts Count",
+            "description": "Number of parts used in multipart upload (for large videos)"
+          },
+          "chunk_size_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Size Mb",
+            "description": "Chunk size used in MB (for multipart uploads)"
           }
         },
         "type": "object",
@@ -1468,6 +1624,98 @@
           "upload_speed_mbps"
         ],
         "title": "FileUploadResponse"
+      },
+      "FloorPlanResponse": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "project_id": {
+            "type": "integer",
+            "title": "Project Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "s3_key": {
+            "type": "string",
+            "title": "S3 Key"
+          },
+          "s3_url": {
+            "type": "string",
+            "title": "S3 Url"
+          },
+          "width_pixels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Width Pixels"
+          },
+          "height_pixels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height Pixels"
+          },
+          "scale_reference": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale Reference"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "description",
+          "s3_key",
+          "s3_url",
+          "width_pixels",
+          "height_pixels",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "FloorPlanResponse"
       },
       "HTTPValidationError": {
         "properties": {
@@ -1639,6 +1887,32 @@
             "registered_on": "2024-01-01T00:00:00Z"
           }
         }
+      },
+      "StartPointRequest": {
+        "properties": {
+          "floor_plan_id": {
+            "type": "integer",
+            "title": "Floor Plan Id",
+            "description": "ID of the selected floor plan"
+          },
+          "start_point_x": {
+            "type": "number",
+            "title": "Start Point X",
+            "description": "X coordinate of start point on floor plan"
+          },
+          "start_point_y": {
+            "type": "number",
+            "title": "Start Point Y",
+            "description": "Y coordinate of start point on floor plan"
+          }
+        },
+        "type": "object",
+        "required": [
+          "floor_plan_id",
+          "start_point_x",
+          "start_point_y"
+        ],
+        "title": "StartPointRequest"
       },
       "UserSignin": {
         "properties": {
