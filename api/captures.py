@@ -1,15 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from typing import List, Optional
+import os
+import asyncio
+from api.stitching import _start_auto_stitching
 from database import get_db
-from tables import Capture, FloorPlan, ProjectFile, Project
+from tables import Capture, FloorPlan, ProjectFile, Project, StitchedVideo
 from utils.s3_helpers import s3_manager
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
+from utils.insta360_processor import insta360_processor
 from settings import settings
 from datetime import datetime
 from models.projects import (
-    CaptureCreate, CaptureResponse,FileResponse, FileUploadResponse
+    CaptureCreate, CaptureResponse,FileResponse, FileUploadResponse,
+    StitchingStatusResponse, StitchedVideoResponse, StitchingConfiguration
 )
 import time
 import math
@@ -49,7 +54,12 @@ def initialize_capture(
             name=name,
             description=description,
             capture_date=datetime.now(),
-            status='pending'
+            status='pending',
+            # 🔧 NEW: Ensure stitching fields have proper defaults
+            stitching_status='pending',
+            stitching_progress=0,
+            auto_stitch_enabled=True,
+            video_count=0
         )
 
         db.add(db_capture)
@@ -398,11 +408,41 @@ async def upload_file_to_calibrated_capture(
         db.commit()
         db.refresh(db_file)
 
+        # 🔧 NEW: Update video count and check for auto-stitching trigger
+        video_count = db.query(ProjectFile).filter(
+            ProjectFile.capture_id == capture_id,
+            ProjectFile.file_type.like('%video%'),
+            ProjectFile.file_name.like('%.insv')
+        ).count()
+        
+        # Update capture with video count
+        capture.video_count = video_count
+        
+        # Check if auto-stitching should be triggered (2 or more videos)
+        auto_stitch_triggered = False
+        logger.info(f"Auto-stitch check: video_count={video_count}, auto_stitch_enabled={capture.auto_stitch_enabled}, stitching_status={capture.stitching_status}")
+        
+        if video_count >= 2 and capture.auto_stitch_enabled and capture.stitching_status == 'pending':
+            logger.info(f"Auto-stitching triggered for capture {capture_id} with {video_count} videos")
+            capture.stitching_status = 'ready'
+            auto_stitch_triggered = True
+            
+            # Start stitching in background
+            try:
+                asyncio.create_task(_start_auto_stitching(capture_id, capture.project_id))
+                logger.info(f"Background auto-stitching task created for capture {capture_id}")
+            except Exception as e:
+                logger.error(f"Failed to start auto-stitching task for capture {capture_id}: {str(e)}")
+                capture.stitching_status = 'failed'
+                capture.stitching_error = f"Failed to start stitching: {str(e)}"
+                auto_stitch_triggered = False
+        
         # Update status only if it's still 'calibrated'
         if capture.status == 'calibrated':
             capture.status = 'files_uploaded'
-            db.commit()
-            logger.info(f"Updated capture {capture_id} status to 'files_uploaded'")
+        
+        db.commit()
+        logger.info(f"Updated capture {capture_id} status to 'files_uploaded' with {video_count} videos")
 
         total_elapsed = time.time() - start_time
         upload_method = "large_video_multipart" if is_large_video else "standard"
@@ -412,6 +452,8 @@ async def upload_file_to_calibrated_capture(
         # Add upload method info to response
         upload_info["upload_method"] = upload_method
         upload_info["is_large_video"] = is_large_video
+        upload_info["video_count_after_upload"] = video_count
+        upload_info["auto_stitch_triggered"] = auto_stitch_triggered
         
         return upload_info
 
@@ -625,3 +667,4 @@ def get_capture_by_floor_plan(
     except Exception as e:
         logger.error(f"Error retrieving capture for floor plan {floor_plan_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve capture: {str(e)}")
+

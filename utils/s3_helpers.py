@@ -762,6 +762,48 @@ class S3Manager:
             logger.error(f"Error getting file size: {e}")
             return 0
 
+    # 🔧 NEW: Download method for processing
+    async def download_file_to_local(self, s3_key: str, local_path: str) -> bool:
+        """
+        Download a file from S3 to local storage.
+        
+        Args:
+            s3_key: S3 key of the file to download
+            local_path: Local path where to save the file
+            
+        Returns:
+            bool: True if download successful, False otherwise
+        """
+        try:
+            # Ensure directory exists
+            os.makedirs(os.path.dirname(local_path), exist_ok=True)
+            
+            logger.info(f"Downloading {s3_key} to {local_path}")
+            
+            # Download file using boto3
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(
+                self.executor,
+                lambda: self.s3_client.download_file(
+                    self.bucket_name,
+                    s3_key,
+                    local_path
+                )
+            )
+            
+            # Verify file was downloaded
+            if os.path.exists(local_path):
+                file_size = os.path.getsize(local_path)
+                logger.info(f"Successfully downloaded {s3_key} ({file_size / (1024*1024):.2f}MB)")
+                return True
+            else:
+                logger.error(f"Download completed but file not found at {local_path}")
+                return False
+                
+        except Exception as e:
+            logger.error(f"Error downloading {s3_key}: {str(e)}")
+            return False
+
     # ============ ENHANCED LARGE VIDEO UPLOAD METHOD ============
     
     async def upload_large_video_to_capture(

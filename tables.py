@@ -67,6 +67,46 @@ class Capture(Base):
     raw_video_s3_key_lens2 = Column(String, nullable=True)  # Raw video lens 2
     processed_path_s3_key = Column(String, nullable=True)  # Final processed path JSON
 
+    # 🔧 NEW: Stitching-related fields
+    stitching_status = Column(String, default='pending')  # pending, ready, processing, complete, failed
+    stitching_progress = Column(Integer, default=0)  # 0-100 progress percentage
+    stitching_started_at = Column(DateTime(timezone=True), nullable=True)
+    stitching_completed_at = Column(DateTime(timezone=True), nullable=True)
+    stitching_error = Column(Text, nullable=True)  # Error message if stitching failed
+    video_count = Column(Integer, default=0)  # Number of .insv files uploaded
+    auto_stitch_enabled = Column(Boolean, default=True)  # Whether auto-stitching is enabled
+
+class StitchedVideo(Base):
+    __tablename__ = "stitched_videos"
+
+    id = Column(Integer, primary_key=True, index=True)
+    capture_id = Column(Integer, ForeignKey("captures.id", ondelete="CASCADE"))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
+    
+    # Stitched video information
+    s3_key = Column(String)  # S3 key for stitched video
+    s3_url = Column(String)  # Public URL for stitched video
+    file_name = Column(String)  # Original filename
+    file_size = Column(Integer)  # File size in bytes
+    duration_seconds = Column(Float, nullable=True)  # Video duration
+    resolution_width = Column(Integer, nullable=True)  # Video width
+    resolution_height = Column(Integer, nullable=True)  # Video height
+    bitrate = Column(Integer, nullable=True)  # Video bitrate
+    
+    # Stitching configuration
+    stitch_type = Column(String, default='optflow')  # optflow, dynamicstitch, aistitch
+    output_format = Column(String, default='mp4')  # mp4, mov, etc.
+    quality_settings = Column(Text, nullable=True)  # JSON string of quality settings
+    
+    # Metadata
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    processing_time_seconds = Column(Float, nullable=True)  # Time taken to stitch
+    
+    # Status tracking
+    is_active = Column(Boolean, default=True)  # Whether this is the current stitched video
+    thumbnail_s3_key = Column(String, nullable=True)  # Thumbnail image S3 key
+    thumbnail_s3_url = Column(String, nullable=True)  # Thumbnail image URL
+
 class ProjectFile(Base):
     __tablename__ = "project_files"
 

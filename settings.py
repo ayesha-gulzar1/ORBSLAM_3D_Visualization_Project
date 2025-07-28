@@ -34,7 +34,9 @@ class Settings(BaseSettings):
     # .insv files are Insta360 video files (360-degree videos, sometimes called "spherical videos")
     insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
     insta360_video_extensions: list[str] = [".insv"]  # Insta360 video files
-    
+   
+    insta360_sdk_path: str = "sdk"  # Path to Insta360 SDK
+    insta360_temp_dir: Optional[str] = None  # Custom temp directory for processing
   
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """
@@ -58,17 +60,32 @@ class Settings(BaseSettings):
             return False, ""
     
     def get_sdk_bin_path(self) -> str:
-        """Get the SDK bin directory path"""
-        return os.path.join(self.insta360_sdk_path, "MediaSDK", "bin")
+        """Get the SDK bin directory path with better path resolution"""
+        # 🔧 FIX: Better path handling for different OS and setups
+        if os.path.isabs(self.insta360_sdk_path):
+            # If absolute path is provided
+            bin_path = os.path.join(self.insta360_sdk_path, "MediaSDK", "bin")
+        else:
+            # If relative path, resolve from current working directory
+            current_dir = os.getcwd()
+            bin_path = os.path.join(current_dir, self.insta360_sdk_path, "MediaSDK", "bin")
+        
+        # Normalize the path
+        bin_path = os.path.normpath(bin_path)
+        return bin_path
     
     def get_temp_dir(self) -> str:
         """Get the temporary directory for processing"""
         if self.insta360_temp_dir:
-            return self.insta360_temp_dir
+            temp_path = self.insta360_temp_dir
         else:
             import tempfile
-            return tempfile.gettempdir()
-
+            temp_path = tempfile.gettempdir()
+        
+        # Create insta360_processing subdirectory
+        insta360_temp = os.path.join(temp_path, "insta360_processing")
+        os.makedirs(insta360_temp, exist_ok=True)
+        return insta360_temp
     @property
     def database_url(self) -> str:
         """Constructs and returns the database URL."""

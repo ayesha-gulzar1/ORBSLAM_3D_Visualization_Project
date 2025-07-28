@@ -49,6 +49,56 @@ class CaptureResponse(BaseModel):
     class Config:
         from_attributes = True
 
+# 🔧 NEW: Stitching-related models
+class StitchingStatusResponse(BaseModel):
+    capture_id: int
+    stitching_status: str  # pending, ready, processing, complete, failed
+    stitching_progress: int  # 0-100
+    video_count: int
+    auto_stitch_enabled: bool
+    stitching_started_at: Optional[datetime] = None
+    stitching_completed_at: Optional[datetime] = None
+    stitching_error: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class StitchedVideoResponse(BaseModel):
+    id: int
+    capture_id: int
+    project_id: int
+    s3_key: str
+    s3_url: str
+    file_name: str
+    file_size: int
+    duration_seconds: Optional[float] = None
+    resolution_width: Optional[int] = None
+    resolution_height: Optional[int] = None
+    bitrate: Optional[int] = None
+    stitch_type: str
+    output_format: str
+    quality_settings: Optional[str] = None
+    created_at: datetime
+    processing_time_seconds: Optional[float] = None
+    is_active: bool
+    thumbnail_s3_key: Optional[str] = None
+    thumbnail_s3_url: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class StitchingConfiguration(BaseModel):
+    stitch_type: str = Field(default="optflow", description="Stitching algorithm type")
+    output_format: str = Field(default="mp4", description="Output video format")
+    output_width: int = Field(default=1920, description="Output video width")
+    output_height: int = Field(default=960, description="Output video height")
+    bitrate: Optional[int] = Field(None, description="Output video bitrate")
+    enable_cuda: bool = Field(default=True, description="Enable CUDA acceleration")
+    enable_flowstate: bool = Field(default=False, description="Enable flow state")
+    enable_stitchfusion: bool = Field(default=True, description="Enable stitch fusion")
+    enable_colorplus: bool = Field(default=False, description="Enable color plus")
+    enable_denoise: bool = Field(default=False, description="Enable denoise")
+
 # File Models
 class FileResponse(BaseModel):
     id: int
@@ -76,8 +126,6 @@ class DirectoryResponse(BaseModel):
         from_attributes = True
 
 
-
-
 # Enhanced File Upload Response (backwards compatible with new large video fields)
 class FileUploadResponse(BaseModel):
     original_filename: str = Field(..., description="Original filename of the uploaded file")
@@ -94,6 +142,10 @@ class FileUploadResponse(BaseModel):
     is_large_video: Optional[bool] = Field(None, description="Whether this was processed as a large video file")
     parts_count: Optional[int] = Field(None, description="Number of parts used in multipart upload (for large videos)")
     chunk_size_mb: Optional[float] = Field(None, description="Chunk size used in MB (for multipart uploads)")
+    
+    # 🔧 NEW: Stitching-related fields
+    video_count_after_upload: Optional[int] = Field(None, description="Number of videos after this upload")
+    auto_stitch_triggered: Optional[bool] = Field(None, description="Whether auto-stitching was triggered")
 
     class Config:
         from_attributes = True
