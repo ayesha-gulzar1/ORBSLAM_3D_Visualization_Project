@@ -252,21 +252,21 @@ class Insta360Processor:
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch_type", config.get('stitch_type', 'optflow'),
+                "-stitch_type", config.get('stitch_type', 'template'),  
                 "-output_size", f"{output_width}x{output_height}",
                 "-camera_accessory_type", "0"
             ]
         elif self.current_os == "linux":
             # Linux command structure with xvfb-run and correct argument format
             cmd_args = [
-                "xvfb-run", "-a",            # Virtual display for headless server
+                "xvfb-run", "-a",            
                 self.sdk_executable,
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch_type", config.get('stitch_type', 'optflow'),    # Fixed: underscore
-                "-output_size", f"{output_width}x{output_height}",       # Fixed: underscore
-                "-camera_accessory_type", "0"                            # Fixed: underscore
+                "-stitch_type", config.get('stitch_type', 'template'),   
+                "-output_size", f"{output_width}x{output_height}",       
+                "-camera_accessory_type", "0"                          
             ]
         else:
             # Default to Windows structure
@@ -275,7 +275,7 @@ class Insta360Processor:
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch_type", config.get('stitch_type', 'optflow'),
+                "-stitch_type", config.get('stitch_type', 'template'),  
                 "-output_size", f"{output_width}x{output_height}",
                 "-camera_accessory_type", "0"
             ]
@@ -313,7 +313,7 @@ class Insta360Processor:
                         input_paths: List[str], 
                         output_path: str,
                         configuration: Dict = None,
-                        capture_id: int = None) -> Dict:  # Add capture_id parameter
+                        capture_id: int = None) -> Dict:  
         """Stitch Insta360 videos using the MediaSDK with real-time progress monitoring."""
         try:
             if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
@@ -328,7 +328,7 @@ class Insta360Processor:
                 for path in input_paths:
                     # Convert Unix path to Windows path
                     windows_path = path.replace('/', '\\')
-                    
+                     
                     # Verify file exists
                     if not os.path.exists(windows_path):
                         logger.error(f"Input file not found: {windows_path}")
