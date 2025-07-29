@@ -257,15 +257,16 @@ class Insta360Processor:
                 "-camera_accessory_type", "0"
             ]
         elif self.current_os == "linux":
-            # Linux command structure - may be different
+            # Linux command structure with xvfb-run and correct argument format
             cmd_args = [
+                "xvfb-run", "-a",            # Virtual display for headless server
                 self.sdk_executable,
-                "--inputs"
+                "-inputs"
             ] + input_paths + [
-                "--output", output_path,
-                "--stitch-type", config.get('stitch_type', 'optflow'),
-                "--output-size", f"{output_width}x{output_height}",
-                "--camera-accessory-type", "0"
+                "-output", output_path,
+                "-stitch_type", config.get('stitch_type', 'optflow'),    # Fixed: underscore
+                "-output_size", f"{output_width}x{output_height}",       # Fixed: underscore
+                "-camera_accessory_type", "0"                            # Fixed: underscore
             ]
         else:
             # Default to Windows structure
@@ -307,6 +308,7 @@ class Insta360Processor:
             "valid": len(validation_results) == 0,
             "errors": validation_results
         }
+    
     async def stitch_videos(self, 
                         input_paths: List[str], 
                         output_path: str,
