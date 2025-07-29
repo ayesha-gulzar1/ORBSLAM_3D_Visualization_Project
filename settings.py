@@ -2,6 +2,7 @@ from pydantic_settings import BaseSettings
 from typing import Optional
 from dotenv import load_dotenv
 import os
+import platform
 
 load_dotenv()
 
@@ -35,8 +36,30 @@ class Settings(BaseSettings):
     insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
     insta360_video_extensions: list[str] = [".insv"]  # Insta360 video files
    
-    insta360_sdk_path: str = "sdk"  # Path to Insta360 SDK
+    # 🔧 ENHANCED: Dynamic SDK path selection based on OS
+    insta360_sdk_path: str = None  # Will be set dynamically based on OS
     insta360_temp_dir: Optional[str] = None  # Custom temp directory for processing
+    
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        # Set SDK path based on OS detection
+        self._set_sdk_path()
+    
+    def _set_sdk_path(self):
+        """Dynamically set SDK path based on operating system."""
+        current_os = platform.system().lower()
+        
+        if current_os == "windows":
+            self.insta360_sdk_path = "sdk"
+        elif current_os == "linux":
+            self.insta360_sdk_path = "linux-sdk"
+        else:
+            # Default to Windows SDK for other OS (like macOS)
+            self.insta360_sdk_path = "sdk"
+        
+        # Log the detected OS and SDK path
+        from utils.logger import logger
+        logger.info(f"Detected OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
   
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """
@@ -60,8 +83,8 @@ class Settings(BaseSettings):
             return False, ""
     
     def get_sdk_bin_path(self) -> str:
-        """Get the SDK bin directory path with better path resolution"""
-        # 🔧 FIX: Better path handling for different OS and setups
+        """Get the SDK bin directory path with better path resolution and OS-specific handling"""
+        # 🔧 ENHANCED: Better path handling for different OS and setups
         if os.path.isabs(self.insta360_sdk_path):
             # If absolute path is provided
             bin_path = os.path.join(self.insta360_sdk_path, "MediaSDK", "bin")
@@ -86,6 +109,7 @@ class Settings(BaseSettings):
         insta360_temp = os.path.join(temp_path, "insta360_processing")
         os.makedirs(insta360_temp, exist_ok=True)
         return insta360_temp
+    
     @property
     def database_url(self) -> str:
         """Constructs and returns the database URL."""

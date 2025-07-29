@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 import os
 import asyncio
-from api.stitching import _start_auto_stitching
+# REMOVED: from api.stitching import _start_auto_stitching
 from database import get_db
 from tables import Capture, FloorPlan, ProjectFile, Project, StitchedVideo
 from utils.s3_helpers import s3_manager
@@ -408,7 +408,7 @@ async def upload_file_to_calibrated_capture(
         db.commit()
         db.refresh(db_file)
 
-        # 🔧 NEW: Update video count and check for auto-stitching trigger
+        # 🔧 FIXED: Update video count and check for auto-stitching trigger
         video_count = db.query(ProjectFile).filter(
             ProjectFile.capture_id == capture_id,
             ProjectFile.file_type.like('%video%'),
@@ -418,24 +418,66 @@ async def upload_file_to_calibrated_capture(
         # Update capture with video count
         capture.video_count = video_count
         
-        # Check if auto-stitching should be triggered (2 or more videos)
+        # 🔧 FIXED: More permissive auto-stitch trigger conditions
         auto_stitch_triggered = False
-        logger.info(f"Auto-stitch check: video_count={video_count}, auto_stitch_enabled={capture.auto_stitch_enabled}, stitching_status={capture.stitching_status}")
+        should_trigger_stitching = (
+            video_count >= 2 and 
+            capture.auto_stitch_enabled and 
+            capture.stitching_status in ['pending', 'ready']  # Allow both pending and ready
+        )
         
-        if video_count >= 2 and capture.auto_stitch_enabled and capture.stitching_status == 'pending':
-            logger.info(f"Auto-stitching triggered for capture {capture_id} with {video_count} videos")
-            capture.stitching_status = 'ready'
-            auto_stitch_triggered = True
+        logger.info(f"Auto-stitch check: video_count={video_count}, auto_stitch_enabled={capture.auto_stitch_enabled}, stitching_status={capture.stitching_status}, should_trigger={should_trigger_stitching}")
+        
+        if should_trigger_stitching:
+            logger.info(f"🚀 Auto-stitching triggered for capture {capture_id} with {video_count} videos")
             
-            # Start stitching in background
+            # Update status immediately
+            capture.stitching_status = 'processing'
+            capture.stitching_started_at = datetime.now()
+            capture.stitching_progress = 0
+            capture.stitching_error = None  # Clear any previous errors
+            db.commit()  # Commit status change immediately
+            
+            # 🔧 FIXED: Import and use the auto-stitching function properly
             try:
-                asyncio.create_task(_start_auto_stitching(capture_id, capture.project_id))
-                logger.info(f"Background auto-stitching task created for capture {capture_id}")
+                from api.stitching import get_auto_stitching_function
+                auto_stitch_function = get_auto_stitching_function()
+                
+                # 🔧 FIXED: Use ensure_future for better task management
+                task = asyncio.ensure_future(auto_stitch_function(capture_id, capture.project_id))
+                auto_stitch_triggered = True
+                logger.info(f"✅ Background auto-stitching task created for capture {capture_id}")
+                
+                # Optional: Add task callback for completion tracking
+                def on_stitching_complete(task_result):
+                    if task_result.exception():
+                        logger.error(f"Auto-stitching task failed for capture {capture_id}: {task_result.exception()}")
+                        # Update database with failure status
+                        try:
+                            db_session = next(get_db())
+                            failed_capture = db_session.query(Capture).filter(Capture.id == capture_id).first()
+                            if failed_capture:
+                                failed_capture.stitching_status = 'failed'
+                                failed_capture.stitching_error = str(task_result.exception())
+                                db_session.commit()
+                        except Exception as db_error:
+                            logger.error(f"Failed to update capture status after stitching failure: {str(db_error)}")
+                    else:
+                        logger.info(f"✅ Auto-stitching task completed successfully for capture {capture_id}")
+                
+                task.add_done_callback(on_stitching_complete)
+                
             except Exception as e:
-                logger.error(f"Failed to start auto-stitching task for capture {capture_id}: {str(e)}")
+                logger.error(f"❌ Failed to start auto-stitching task for capture {capture_id}: {str(e)}")
                 capture.stitching_status = 'failed'
                 capture.stitching_error = f"Failed to start stitching: {str(e)}"
                 auto_stitch_triggered = False
+                db.commit()
+        else:
+            if video_count >= 2:
+                logger.info(f"Auto-stitching not triggered: auto_stitch_enabled={capture.auto_stitch_enabled}, stitching_status={capture.stitching_status}")
+            else:
+                logger.info(f"Insufficient videos for auto-stitching: {video_count}/2 required")
         
         # Update status only if it's still 'calibrated'
         if capture.status == 'calibrated':
@@ -667,4 +709,3 @@ def get_capture_by_floor_plan(
     except Exception as e:
         logger.error(f"Error retrieving capture for floor plan {floor_plan_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve capture: {str(e)}")
-

@@ -7,6 +7,7 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
 - **User Management System**: Complete user registration, authentication, and role-based access control
 - **Project Management**: Create, update, and manage construction projects with detailed metadata
 - **Capture Management**: Upload and manage Insta360 camera captures (.insp/.insv files) with AWS S3 storage
+- **Video Stitching**: Advanced Insta360 video stitching with support for both Windows and Linux SDKs
 - **Floor Plan Management**: Upload and manage project floor plans (PDF, JPEG, PNG) with image processing
 - **File Storage**: Secure AWS S3 integration for scalable file storage and retrieval
 - **Real-time API**: FastAPI-based REST API with automatic OpenAPI documentation
@@ -20,6 +21,7 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
 - **Authentication**: JWT tokens with bcrypt password hashing
 - **File Storage**: AWS S3 for scalable cloud storage
 - **Image Processing**: Pillow for image manipulation, PyMuPDF for PDF handling
+- **Video Processing**: Insta360 MediaSDK for 360° video stitching
 - **API Documentation**: OpenAPI (Swagger UI) with automatic generation
 - **Database Migrations**: Alembic for schema versioning
 - **Logging**: Colorlog for structured logging
@@ -31,6 +33,7 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
 - PostgreSQL database
 - AWS S3 bucket and credentials
 - Virtual environment (recommended)
+- **Insta360 MediaSDK** (see SDK Setup section below)
 
 ## 🔧 Installation
 
@@ -84,6 +87,83 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
    uvicorn main:app --reload --host 0.0.0.0 --port 8000
    ```
 
+## 🎥 Insta360 SDK Setup
+
+AiBimZ supports both Windows and Linux Insta360 MediaSDK for video stitching. The system automatically detects your operating system and uses the appropriate SDK.
+
+### Windows SDK Setup
+
+1. **SDK Location**: Place the Windows Insta360 MediaSDK in the `sdk/` directory
+2. **Structure**: Ensure the SDK has the following structure:
+   ```
+   sdk/
+   └── MediaSDK/
+       └── bin/
+           ├── MediaSDKTest.exe
+           ├── main.exe
+           └── (other executables)
+   ```
+3. **Verification**: The system will automatically detect and verify the Windows SDK
+
+### Linux SDK Setup
+
+1. **Install the SDK package** (recommended):
+   ```bash
+   cd linux-sdk/MediaSDK-3.0.1
+   sudo dpkg -i libMediaSDK-dev-3.0.1.2-20250418_153137-amd64.deb
+   ```
+
+2. **Or compile from source**:
+   ```bash
+   # Use the provided compilation script
+   ./compile_linux_sdk.sh
+   
+   # Or compile manually:
+   cd linux-sdk/MediaSDK-3.0.1/example
+   g++ main.cc -std=c++11 -lMediaSDK -o testSDKDemo
+   mkdir -p ../bin
+   cp testSDKDemo ../bin/
+   chmod +x ../bin/testSDKDemo
+   ```
+
+3. **Requirements for Linux compilation**:
+   - CUDA 11.1
+   - g++ (Ubuntu 9.4.0 or later)
+   - build-essential package
+
+4. **Structure**: The Linux SDK should have this structure:
+   ```
+   linux-sdk/
+   └── MediaSDK-3.0.1/
+       ├── bin/
+       │   └── testSDKDemo (or stitcherSDKTest)
+       ├── example/
+       │   ├── main.cc
+       │   └── realtime_stitcher_demo.cc
+       └── modelfile/
+           └── (model files)
+   ```
+
+### SDK Verification
+
+The system automatically:
+- Detects your operating system (Windows/Linux)
+- Selects the appropriate SDK path (`sdk/` for Windows, `linux-sdk/` for Linux)
+- Verifies SDK installation and executable availability
+- Provides helpful error messages if setup is incomplete
+
+### Troubleshooting
+
+**Windows Issues**:
+- Ensure `MediaSDKTest.exe` or `main.exe` exists in `sdk/MediaSDK/bin/`
+- Check that all required model files are present
+
+**Linux Issues**:
+- Verify CUDA 11.1 is installed: `nvcc --version`
+- Check g++ version: `g++ --version`
+- Ensure MediaSDK library is installed: `dpkg -l | grep MediaSDK`
+- Try the compilation script: `./compile_linux_sdk.sh`
+
 ## 🌐 API Documentation
 
 Once the server is running, access the comprehensive API documentation at:
@@ -97,6 +177,7 @@ Once the server is running, access the comprehensive API documentation at:
 - **Projects** (`/projects`): Project creation, updates, and file management
 - **Captures** (`/captures`): Insta360 capture upload and management
 - **Floor Plans** (`/floor-plans`): Floor plan upload and management
+- **Stitching** (`/stitching`): Video stitching operations and status
 
 ## 📊 Project Structure
 

@@ -10,44 +10,125 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import boto3
 from botocore.exceptions import ClientError
+import platform
+import re
+import threading
+import queue
 
 from settings import settings
 from utils.logger import logger
 from utils.s3_helpers import s3_manager
 
+class ProgressMonitor:
+    """Helper class to monitor and update stitching progress in real-time."""
+    
+    def __init__(self):
+        self.progress_patterns = [
+            r'progress:\s*(\d+)%',           # "progress: 45%"
+            r'(\d+)%\s*complete',            # "45% complete"
+            r'Processing:\s*(\d+)/(\d+)',    # "Processing: 5/10"
+            r'Frame\s*(\d+)\s*of\s*(\d+)',   # "Frame 150 of 300"
+        ]
+    
+    def extract_progress(self, output_line: str) -> Optional[int]:
+        """Extract progress percentage from SDK output line."""
+        output_lower = output_line.lower()
+        
+        for pattern in self.progress_patterns:
+            match = re.search(pattern, output_lower, re.IGNORECASE)
+            if match:
+                if len(match.groups()) == 1:
+                    # Direct percentage match
+                    return min(int(match.group(1)), 100)
+                elif len(match.groups()) == 2:
+                    # Fraction match (current/total)
+                    current = int(match.group(1))
+                    total = int(match.group(2))
+                    if total > 0:
+                        return min(int((current / total) * 100), 100)
+        
+        return None
+    
+    async def update_capture_progress(self, capture_id: int, progress: int, status: str = None):
+        """Update capture progress in database."""
+        try:
+            from database import get_db
+            from tables import Capture
+            
+            db = next(get_db())
+            capture = db.query(Capture).filter(Capture.id == capture_id).first()
+            if capture:
+                capture.stitching_progress = progress
+                if status:
+                    capture.stitching_status = status
+                db.commit()
+                logger.info(f"Updated capture {capture_id} progress: {progress}%")
+        except Exception as e:
+            logger.error(f"Failed to update progress for capture {capture_id}: {str(e)}")
+
+# Initialize progress monitor
+progress_monitor = ProgressMonitor()
+
 class Insta360Processor:
     """
     Handles Insta360 video processing and stitching using the MediaSDK.
+    Supports both Windows and Linux SDKs.
     """
     
     def __init__(self):
         self.sdk_bin_path = settings.get_sdk_bin_path()
         self.temp_dir = settings.get_temp_dir()
         self.executor = ThreadPoolExecutor(max_workers=2)  # Limit concurrent processing
+        self.current_os = platform.system().lower()
         
         # Verify SDK installation
         self._verify_sdk_installation()
-    
+       
     def _verify_sdk_installation(self):
         """Verify that the Insta360 MediaSDK is properly installed."""
         try:
             # Check if the SDK binary directory exists
             if not os.path.exists(self.sdk_bin_path):
                 logger.warning(f"Insta360 SDK not found at: {self.sdk_bin_path}")
+                
+                # 🔧 ENHANCED: Provide specific guidance for Linux users
+                if self.current_os == "linux":
+                    logger.warning("For Linux SDK, you need to:")
+                    logger.warning("1. Install the SDK package: sudo dpkg -i libMediaSDK-dev-3.0.1.2-20250418_153137-amd64.deb")
+                    logger.warning("2. Or compile from source: g++ main.cc -std=c++11 -lMediaSDK -o testSDKDemo")
+                    logger.warning("3. Make sure the compiled executable is in the SDK bin directory")
+                
                 logger.warning("Stitching functionality will not be available")
                 self.sdk_executable = None
                 return
             
-            # 🔧 FIX: Check for the actual executable file
-            # MediaSDKTest.exe is for file processing, RealTimeStitcher is for live camera
-            possible_executables = [
-                "MediaSDKTest.exe",           # For processing pre-recorded files
-                "main.exe",                   # Standard name
-                "main",                       # Linux/Mac
-                "MediaSDK.exe",               # Alternative Windows name
-                "insta360_sdk.exe"
-                # Note: RealTimeStitcherSDKTest.exe is for live camera, not file processing
-            ]
+            # 🔧 ENHANCED: Check for OS-specific executables
+            if self.current_os == "windows":
+                possible_executables = [
+                    "MediaSDKTest.exe",           # For processing pre-recorded files
+                    "main.exe",                   # Standard name
+                    "MediaSDK.exe",               # Alternative Windows name
+                    "insta360_sdk.exe"
+                ]
+            elif self.current_os == "linux":
+                possible_executables = [
+                    "stitcherSDKTest",            # Main Linux SDK executable (after installation)
+                    "testSDKDemo",                # Compiled from main.cc example
+                    "MediaSDKTest",               # Linux executable
+                    "main",                       # Standard Linux name
+                    "MediaSDK",                   # Alternative Linux name
+                    "insta360_sdk",               # Generic name
+                    "stitcher",                   # Linux stitcher executable
+                    "realtime_stitcher_demo"      # From Linux SDK example
+                ]
+            else:
+                # Default to Windows executables for other OS
+                possible_executables = [
+                    "MediaSDKTest.exe",
+                    "main.exe",
+                    "MediaSDK.exe",
+                    "insta360_sdk.exe"
+                ]
             
             sdk_executable = None
             for exe_name in possible_executables:
@@ -62,6 +143,14 @@ class Insta360Processor:
                 try:
                     files_in_bin = os.listdir(self.sdk_bin_path)
                     logger.warning(f"No recognized executable found. Available files in {self.sdk_bin_path}: {files_in_bin}")
+                    
+                    # 🔧 ENHANCED: Provide specific guidance for Linux users
+                    if self.current_os == "linux":
+                        logger.warning("For Linux, you may need to:")
+                        logger.warning("1. Install the SDK: sudo dpkg -i libMediaSDK-dev-3.0.1.2-20250418_153137-amd64.deb")
+                        logger.warning("2. Or compile the example: cd linux-sdk/MediaSDK-3.0.1/example && g++ main.cc -std=c++11 -lMediaSDK -o testSDKDemo")
+                        logger.warning("3. Copy the compiled executable to the bin directory")
+                        
                 except:
                     logger.warning(f"No executable found and cannot list directory: {self.sdk_bin_path}")
                 
@@ -150,45 +239,129 @@ class Insta360Processor:
             logger.error(f"Error downloading videos for stitching: {str(e)}")
             raise
     
-    # Fix the path issue in your stitch_videos method
+    def _build_stitch_command(self, input_paths: List[str], output_path: str, configuration: Dict) -> List[str]:
+        """Build the appropriate command for stitching based on OS and SDK."""
+        config = configuration or {}
+        output_width = config.get('output_width', 1920)
+        output_height = config.get('output_height', 960)
+        
+        if self.current_os == "windows":
+            # Windows command structure
+            cmd_args = [
+                self.sdk_executable,
+                "-inputs"
+            ] + input_paths + [
+                "-output", output_path,
+                "-stitch_type", config.get('stitch_type', 'optflow'),
+                "-output_size", f"{output_width}x{output_height}",
+                "-camera_accessory_type", "0"
+            ]
+        elif self.current_os == "linux":
+            # Linux command structure - may be different
+            cmd_args = [
+                self.sdk_executable,
+                "--inputs"
+            ] + input_paths + [
+                "--output", output_path,
+                "--stitch-type", config.get('stitch_type', 'optflow'),
+                "--output-size", f"{output_width}x{output_height}",
+                "--camera-accessory-type", "0"
+            ]
+        else:
+            # Default to Windows structure
+            cmd_args = [
+                self.sdk_executable,
+                "-inputs"
+            ] + input_paths + [
+                "-output", output_path,
+                "-stitch_type", config.get('stitch_type', 'optflow'),
+                "-output_size", f"{output_width}x{output_height}",
+                "-camera_accessory_type", "0"
+            ]
+        
+        return cmd_args
 
+    # Add this to insta360_processor.py
+    async def validate_insv_files(self, file_paths: List[str]) -> Dict:
+        """Validate .insv files before stitching."""
+        validation_results = []
+        
+        for path in file_paths:
+            try:
+                # Check file size
+                size = os.path.getsize(path)
+                if size < 1024 * 1024:  # Less than 1MB
+                    validation_results.append(f"File too small: {path}")
+                    continue
+                    
+                # Check file header (basic validation)
+                with open(path, 'rb') as f:
+                    header = f.read(16)
+                    if not header.startswith(b'INSP'):  # Check for INSP header
+                        validation_results.append(f"Invalid INSV header: {path}")
+                        
+            except Exception as e:
+                validation_results.append(f"Cannot read file {path}: {str(e)}")
+        
+        return {
+            "valid": len(validation_results) == 0,
+            "errors": validation_results
+        }
     async def stitch_videos(self, 
                         input_paths: List[str], 
                         output_path: str,
-                        configuration: Dict = None) -> Dict:
-        """Stitch Insta360 videos using the MediaSDK."""
+                        configuration: Dict = None,
+                        capture_id: int = None) -> Dict:  # Add capture_id parameter
+        """Stitch Insta360 videos using the MediaSDK with real-time progress monitoring."""
         try:
             if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
                 return {"success": False, "error": "SDK not available", "processing_time_seconds": 0}
             
             config = configuration or {}
-            output_width = config.get('output_width', 1920)
-            output_height = config.get('output_height', 960)
             
-            # 🔧 FIX: Convert Unix paths to Windows paths and verify files exist
-            windows_input_paths = []
-            for path in input_paths:
-                # Convert Unix path to Windows path
-                windows_path = path.replace('/', '\\')
+            # 🔧 ENHANCED: OS-specific path handling
+            if self.current_os == "windows":
+                # Convert Unix paths to Windows paths and verify files exist
+                processed_input_paths = []
+                for path in input_paths:
+                    # Convert Unix path to Windows path
+                    windows_path = path.replace('/', '\\')
+                    
+                    # Verify file exists
+                    if not os.path.exists(windows_path):
+                        logger.error(f"Input file not found: {windows_path}")
+                        return {
+                            "success": False,
+                            "error": f"Input file not found: {windows_path}",
+                            "processing_time_seconds": 0
+                        }
+                    else:
+                        file_size = os.path.getsize(windows_path)
+                        logger.info(f"✅ Found input file: {windows_path} ({file_size / (1024*1024):.2f}MB)")
+                        processed_input_paths.append(windows_path)
                 
-                # Verify file exists
-                if not os.path.exists(windows_path):
-                    logger.error(f"Input file not found: {windows_path}")
-                    return {
-                        "success": False,
-                        "error": f"Input file not found: {windows_path}",
-                        "processing_time_seconds": 0
-                    }
-                else:
-                    file_size = os.path.getsize(windows_path)
-                    logger.info(f"✅ Found input file: {windows_path} ({file_size / (1024*1024):.2f}MB)")
-                    windows_input_paths.append(windows_path)
-            
-            # Convert output path to Windows format
-            windows_output_path = output_path.replace('/', '\\')
+                # Convert output path to Windows format
+                processed_output_path = output_path.replace('/', '\\')
+            else:
+                # Linux/Unix paths - keep as is
+                processed_input_paths = []
+                for path in input_paths:
+                    if not os.path.exists(path):
+                        logger.error(f"Input file not found: {path}")
+                        return {
+                            "success": False,
+                            "error": f"Input file not found: {path}",
+                            "processing_time_seconds": 0
+                        }
+                    else:
+                        file_size = os.path.getsize(path)
+                        logger.info(f"✅ Found input file: {path} ({file_size / (1024*1024):.2f}MB)")
+                        processed_input_paths.append(path)
+                
+                processed_output_path = output_path
             
             # Ensure output directory exists
-            output_dir = os.path.dirname(windows_output_path)
+            output_dir = os.path.dirname(processed_output_path)
             if not os.path.exists(output_dir):
                 os.makedirs(output_dir, exist_ok=True)
                 logger.info(f"Created output directory: {output_dir}")
@@ -205,16 +378,20 @@ class Insta360Processor:
             for attempt, stitch_type in enumerate(stitch_types_to_try, 1):
                 logger.info(f"🔄 Attempt {attempt}: Trying stitch_type = {stitch_type}")
                 
-                # Build command with Windows paths
-                cmd_args = [
-                    self.sdk_executable,
-                    "-inputs"
-                ] + windows_input_paths + [
-                    "-output", windows_output_path,
-                    "-stitch_type", stitch_type,
-                    "-output_size", f"{output_width}x{output_height}",
-                    "-camera_accessory_type", "0"
-                ]
+                # Update progress - starting attempt
+                if capture_id:
+                    await progress_monitor.update_capture_progress(
+                        capture_id, 
+                        (attempt - 1) * 25,  # 0%, 25%, 50%, 75% for each attempt
+                        "processing"
+                    )
+                
+                # Update configuration with current stitch type
+                current_config = config.copy()
+                current_config['stitch_type'] = stitch_type
+                
+                # Build command based on OS
+                cmd_args = self._build_stitch_command(processed_input_paths, processed_output_path, current_config)
                 
                 logger.info(f"Command: {' '.join(cmd_args)}")
                 
@@ -225,9 +402,10 @@ class Insta360Processor:
                         lambda: subprocess.Popen(cmd_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=working_directory, env=env)
                     )
                     
-                    # Monitor output
+                    # Monitor output with progress tracking
                     stdout_lines = []
                     stderr_lines = []
+                    last_progress = 0
                     
                     while True:
                         output = process.stdout.readline()
@@ -240,9 +418,16 @@ class Insta360Processor:
                             stdout_lines.append(output.strip())
                             logger.info(f"SDK: {output.strip()}")
                             
-                            # Look for progress
-                            if "progress:" in output:
-                                logger.info(f"Progress: {output.strip()}")
+                            # 🔧 ENHANCED: Real-time progress extraction and database update
+                            if capture_id:
+                                extracted_progress = progress_monitor.extract_progress(output)
+                                if extracted_progress is not None and extracted_progress > last_progress:
+                                    # Add base progress for current attempt
+                                    total_progress = ((attempt - 1) * 25) + (extracted_progress * 0.25)
+                                    total_progress = min(int(total_progress), 95)  # Cap at 95% until completion
+                                    
+                                    await progress_monitor.update_capture_progress(capture_id, total_progress)
+                                    last_progress = extracted_progress
                         
                         if error_output:
                             stderr_lines.append(error_output.strip())
@@ -257,13 +442,17 @@ class Insta360Processor:
                     logger.info(f"Attempt {attempt} completed with return code: {return_code}")
                     
                     # Check success - file exists and has content
-                    if return_code == 0 and os.path.exists(windows_output_path) and os.path.getsize(windows_output_path) > 0:
-                        file_size = os.path.getsize(windows_output_path)
+                    if return_code == 0 and os.path.exists(processed_output_path) and os.path.getsize(processed_output_path) > 0:
+                        file_size = os.path.getsize(processed_output_path)
                         logger.info(f"✅ SUCCESS! Stitch type '{stitch_type}' worked! Output: {file_size / (1024*1024):.2f}MB")
+                        
+                        # Update to 100% progress on success
+                        if capture_id:
+                            await progress_monitor.update_capture_progress(capture_id, 100)
                         
                         return {
                             "success": True,
-                            "output_path": windows_output_path,
+                            "output_path": processed_output_path,
                             "file_size": file_size,
                             "processing_time_seconds": processing_time,
                             "configuration": config,
@@ -275,9 +464,9 @@ class Insta360Processor:
                     else:
                         logger.warning(f"❌ Attempt {attempt} failed:")
                         logger.warning(f"   Return code: {return_code}")
-                        logger.warning(f"   Output exists: {os.path.exists(windows_output_path)}")
-                        if os.path.exists(windows_output_path):
-                            logger.warning(f"   Output size: {os.path.getsize(windows_output_path)} bytes")
+                        logger.warning(f"   Output exists: {os.path.exists(processed_output_path)}")
+                        if os.path.exists(processed_output_path):
+                            logger.warning(f"   Output size: {os.path.getsize(processed_output_path)} bytes")
                         
                         # Show key errors
                         error_lines = [line for line in stderr_lines if "ErrorCode:" in line or "error:" in line.lower()]
@@ -290,7 +479,10 @@ class Insta360Processor:
                     logger.error(f"Attempt {attempt} exception: {str(e)}")
                     continue
             
-            # All attempts failed
+            # All attempts failed - update progress to failed
+            if capture_id:
+                await progress_monitor.update_capture_progress(capture_id, 0, "failed")
+            
             processing_time = time.time() - start_time
             final_error = f"All {len(stitch_types_to_try)} stitch types failed."
             
@@ -304,11 +496,16 @@ class Insta360Processor:
             }
             
         except Exception as e:
+            # Update progress to failed on exception
+            if capture_id:
+                await progress_monitor.update_capture_progress(capture_id, 0, "failed")
+            
             return {
                 "success": False,
                 "error": str(e),
                 "processing_time_seconds": time.time() - start_time if 'start_time' in locals() else 0
             }
+
     async def upload_stitched_video(self, 
                                    local_path: str, 
                                    capture_id: int, 
