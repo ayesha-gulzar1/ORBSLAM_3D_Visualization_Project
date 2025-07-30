@@ -252,21 +252,20 @@ class Insta360Processor:
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch_type", config.get('stitch_type', 'template'),  
+                "-stitch_type", config.get('stitch_type', 'optflow'),
                 "-output_size", f"{output_width}x{output_height}",
                 "-camera_accessory_type", "0"
             ]
         elif self.current_os == "linux":
-            # Linux command structure with xvfb-run and correct argument format
+            # Linux command structure - may be different
             cmd_args = [
-                "xvfb-run", "-a",            
                 self.sdk_executable,
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch_type", config.get('stitch_type', 'template'),   
-                "-output_size", f"{output_width}x{output_height}",       
-                "-camera_accessory_type", "0"                          
+                "-stitch-type", config.get('stitch_type', 'optflow'),
+                "-output-size", f"{output_width}x{output_height}",
+                "-camera-accessory-type", "0"
             ]
         else:
             # Default to Windows structure
@@ -275,47 +274,32 @@ class Insta360Processor:
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch_type", config.get('stitch_type', 'template'),  
+                "-stitch_type", config.get('stitch_type', 'optflow'),
                 "-output_size", f"{output_width}x{output_height}",
                 "-camera_accessory_type", "0"
             ]
         
         return cmd_args
 
+    # Add this to insta360_processor.py
     async def validate_insv_files(self, file_paths: List[str]) -> Dict:
-        """
-        Validate .insv files to ensure they can be processed by the SDK.
-        Accepts both genuine INSV files and MP4 files with .insv extension.
-        """
+        """Validate .insv files before stitching."""
         validation_results = []
         
         for path in file_paths:
             try:
-                # Check if file exists
-                if not os.path.exists(path):
-                    validation_results.append(f"File not found: {path}")
-                    continue
-                    
                 # Check file size
                 size = os.path.getsize(path)
                 if size < 1024 * 1024:  # Less than 1MB
-                    validation_results.append(f"File too small: {path} ({size / 1024:.1f}KB)")
+                    validation_results.append(f"File too small: {path}")
                     continue
                     
-                # Check file header - accept both INSV and MP4 containers
+                # Check file header (basic validation)
                 with open(path, 'rb') as f:
                     header = f.read(16)
-                    
-                    # Accept both genuine .insv (INSV) and MP4 containers (ftyp)
-                    if not (header.startswith(b'INSV') or b'ftyp' in header):
-                        validation_results.append(f"Invalid video header: {path} (header: {header[:8]})")
-                    else:
-                        # Log what type of file we detected
-                        if header.startswith(b'INSV'):
-                            logger.info(f"✅ Genuine .insv file detected: {path}")
-                        elif b'ftyp' in header:
-                            logger.info(f"✅ MP4 file with .insv extension detected: {path}")
-                            
+                    if not header.startswith(b'INSP'):  # Check for INSP header
+                        validation_results.append(f"Invalid INSV header: {path}")
+                        
             except Exception as e:
                 validation_results.append(f"Cannot read file {path}: {str(e)}")
         
@@ -323,26 +307,15 @@ class Insta360Processor:
             "valid": len(validation_results) == 0,
             "errors": validation_results
         }
-        
     async def stitch_videos(self, 
                         input_paths: List[str], 
                         output_path: str,
                         configuration: Dict = None,
-                        capture_id: int = None) -> Dict:  
+                        capture_id: int = None) -> Dict:  # Add capture_id parameter
         """Stitch Insta360 videos using the MediaSDK with real-time progress monitoring."""
         try:
             if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
                 return {"success": False, "error": "SDK not available", "processing_time_seconds": 0}
-            
-            # 🔧 ADDED: Validate files before processing
-            validation_result = await self.validate_insv_files(input_paths)
-            if not validation_result["valid"]:
-                logger.error(f"File validation failed: {validation_result['errors']}")
-                return {
-                    "success": False,
-                    "error": f"Invalid input files: {'; '.join(validation_result['errors'])}",
-                    "processing_time_seconds": 0
-                }
             
             config = configuration or {}
             
@@ -353,7 +326,7 @@ class Insta360Processor:
                 for path in input_paths:
                     # Convert Unix path to Windows path
                     windows_path = path.replace('/', '\\')
-                     
+                    
                     # Verify file exists
                     if not os.path.exists(windows_path):
                         logger.error(f"Input file not found: {windows_path}")
