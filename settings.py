@@ -52,7 +52,15 @@ class Settings(BaseSettings):
         if current_os == "windows":
             self.insta360_sdk_path = "sdk"
         elif current_os == "linux":
-            self.insta360_sdk_path = "linux-sdk"
+            # 🔧 LINUX SDK: Enhanced path detection for Linux
+            # Check for system installation first
+            if os.path.exists("/usr/local/bin/stitcherSDKTest"):
+                self.insta360_sdk_path = "/usr/local/bin"
+            elif os.path.exists("/usr/bin/stitcherSDKTest"):
+                self.insta360_sdk_path = "/usr/bin"
+            else:
+                # Use project directory
+                self.insta360_sdk_path = "linux-sdk"
         else:
             # Default to Windows SDK for other OS (like macOS)
             self.insta360_sdk_path = "sdk"

@@ -34,7 +34,20 @@ class ProgressMonitor:
         """Extract progress percentage from SDK output line."""
         output_lower = output_line.lower()
         
-        for pattern in self.progress_patterns:
+        # 🔧 LINUX SDK: Enhanced progress patterns for Linux SDK output
+        linux_progress_patterns = [
+            r'process\s*=\s*(\d+)%',           # "process = 45%"
+            r'progress:\s*(\d+)%',             # "progress: 45%"
+            r'stitch_progress:\s*(\d+)%',      # "stitch_progress: 45%"
+            r'(\d+)%\s*complete',              # "45% complete"
+            r'Processing:\s*(\d+)/(\d+)',      # "Processing: 5/10"
+            r'Frame\s*(\d+)\s*of\s*(\d+)',     # "Frame 150 of 300"
+        ]
+        
+        # Combine Windows and Linux patterns
+        all_patterns = self.progress_patterns + linux_progress_patterns
+        
+        for pattern in all_patterns:
             match = re.search(pattern, output_lower, re.IGNORECASE)
             if match:
                 if len(match.groups()) == 1:
@@ -102,7 +115,7 @@ class Insta360Processor:
                 self.sdk_executable = None
                 return
             
-            # 🔧 ENHANCED: Check for OS-specific executables
+            # 🔧 ENHANCED: Check for OS-specific executables with Linux SDK support
             if self.current_os == "windows":
                 possible_executables = [
                     "MediaSDKTest.exe",           # For processing pre-recorded files
@@ -111,6 +124,7 @@ class Insta360Processor:
                     "insta360_sdk.exe"
                 ]
             elif self.current_os == "linux":
+                # 🔧 LINUX SDK: Enhanced executable detection for Linux
                 possible_executables = [
                     "stitcherSDKTest",            # Main Linux SDK executable (after installation)
                     "testSDKDemo",                # Compiled from main.cc example
@@ -119,8 +133,27 @@ class Insta360Processor:
                     "MediaSDK",                   # Alternative Linux name
                     "insta360_sdk",               # Generic name
                     "stitcher",                   # Linux stitcher executable
-                    "realtime_stitcher_demo"      # From Linux SDK example
+                    "realtime_stitcher_demo",     # From Linux SDK example
+                    "CameraSDKTest"               # From CameraSDK-2.0.2
                 ]
+                
+                # 🔧 LINUX SDK: Also check for compiled executables in project directory
+                project_linux_sdk_path = os.path.join(os.getcwd(), "linux-sdk")
+                if os.path.exists(project_linux_sdk_path):
+                    # Check CameraSDK bin directory
+                    camera_sdk_bin = os.path.join(project_linux_sdk_path, "CameraSDK-2.0.2", "bin")
+                    if os.path.exists(camera_sdk_bin):
+                        possible_executables.insert(0, os.path.join(camera_sdk_bin, "CameraSDKTest"))
+                    
+                    # Check if we need to compile the example
+                    example_dir = os.path.join(project_linux_sdk_path, "MediaSDK-3.0.1", "example")
+                    if os.path.exists(example_dir):
+                        compiled_exe = os.path.join(example_dir, "testSDKDemo")
+                        if os.path.exists(compiled_exe):
+                            possible_executables.insert(0, compiled_exe)
+                        else:
+                            logger.info("Linux SDK example found but not compiled. You can compile it with:")
+                            logger.info(f"cd {example_dir} && g++ main.cc -std=c++11 -lMediaSDK -o testSDKDemo")
             else:
                 # Default to Windows executables for other OS
                 possible_executables = [
@@ -162,17 +195,32 @@ class Insta360Processor:
             # Store the found executable
             self.sdk_executable = sdk_executable
             
+            # 🔧 LINUX SDK: Enhanced model file detection for Linux
+            if self.current_os == "linux":
+                # Check for model files in project Linux SDK directory first
+                project_model_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile")
+                if os.path.exists(project_model_path):
+                    sdk_model_path = project_model_path
+                    logger.info(f"Using Linux SDK model files from: {sdk_model_path}")
+                else:
+                    # Fallback to SDK installation directory
+                    sdk_model_path = os.path.join(self.sdk_bin_path, "..", "modelfile")
+            else:
+                # Windows model path
+                sdk_model_path = os.path.join(self.sdk_bin_path, "..", "modelfile")
+            
             # Check for required model files
             model_files = [
                 "ai_stitch_model.ins",
                 "ai_stitcher_model_v2.ins", 
+                "ai_stitch_6d6b9d97.ins",      # 🔧 LINUX SDK: Additional Linux model
                 "colorplus_model.ins",
                 "deflicker_86ccba0d.ins",
                 "defringe_hr_dynamic_7b56e80f.ins",
+                "defringe_lr_dynamic_e28c1212.ins",  # 🔧 LINUX SDK: Additional Linux model
                 "jpg_denoise_9d006262.ins"
             ]
             
-            sdk_model_path = os.path.join(self.sdk_bin_path, "..", "modelfile")
             missing_models = []
             for model_file in model_files:
                 model_path = os.path.join(sdk_model_path, model_file)
@@ -182,6 +230,8 @@ class Insta360Processor:
             
             if missing_models:
                 logger.warning(f"Missing model files: {missing_models}. Some features may not work.")
+            else:
+                logger.info(f"✅ All model files found in: {sdk_model_path}")
             
             logger.info(f"Insta360 SDK verification completed. Executable: {self.sdk_executable}")
             
@@ -239,6 +289,31 @@ class Insta360Processor:
             logger.error(f"Error downloading videos for stitching: {str(e)}")
             raise
     
+    def _get_linux_sdk_configuration(self, base_config: Dict) -> Dict:
+        """Get Linux SDK specific configuration with proper defaults."""
+        config = base_config.copy() if base_config else {}
+        
+        # Linux SDK specific defaults
+        linux_defaults = {
+            'stitch_type': 'optflow',
+            'output_width': 1920,
+            'output_height': 960,
+            'enable_cuda': True,
+            'enable_stitchfusion': True,
+            'enable_flowstate': False,
+            'enable_colorplus': False,
+            'enable_denoise': False,
+            'enable_deflicker': False,
+            'camera_accessory_type': 0
+        }
+        
+        # Merge with provided config
+        for key, default_value in linux_defaults.items():
+            if key not in config:
+                config[key] = default_value
+        
+        return config
+    
     def _build_stitch_command(self, input_paths: List[str], output_path: str, configuration: Dict) -> List[str]:
         """Build the appropriate command for stitching based on OS and SDK."""
         config = configuration or {}
@@ -257,16 +332,60 @@ class Insta360Processor:
                 "-camera_accessory_type", "0"
             ]
         elif self.current_os == "linux":
-            # Linux command structure - may be different
+            # 🔧 LINUX SDK: Enhanced Linux command structure based on main.cc analysis
             cmd_args = [
                 self.sdk_executable,
                 "-inputs"
             ] + input_paths + [
                 "-output", output_path,
-                "-stitch-type", config.get('stitch_type', 'optflow'),
-                "-output-size", f"{output_width}x{output_height}",
-                "-camera-accessory-type", "0"
+                "-stitch_type", config.get('stitch_type', 'optflow'),
+                "-output_size", f"{output_width}x{output_height}",
+                "-camera_accessory_type", "0"
             ]
+            
+            # 🔧 LINUX SDK: Add Linux-specific options based on main.cc
+            if config.get('enable_cuda', True):
+                # CUDA is enabled by default, no need to add flag
+                pass
+            else:
+                cmd_args.append("-disable_cuda")
+            
+            if config.get('enable_stitchfusion', True):
+                cmd_args.append("-enable_stitchfusion")
+            
+            if config.get('enable_flowstate', False):
+                cmd_args.append("-enable_flowstate")
+            
+            if config.get('enable_colorplus', False):
+                cmd_args.append("-enable_colorplus")
+                # Add colorplus model path if available
+                colorplus_model = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile", "colorplus_model.ins")
+                if os.path.exists(colorplus_model):
+                    cmd_args.extend(["-colorplus_model", colorplus_model])
+            
+            if config.get('enable_denoise', False):
+                cmd_args.append("-enable_denoise")
+                # Add denoise model path if available
+                denoise_model = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile", "jpg_denoise_9d006262.ins")
+                if os.path.exists(denoise_model):
+                    cmd_args.extend(["-image_denoise_model", denoise_model])
+            
+            if config.get('enable_deflicker', False):
+                cmd_args.append("-enable_deflicker")
+                # Add deflicker model path if available
+                deflicker_model = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile", "deflicker_86ccba0d.ins")
+                if os.path.exists(deflicker_model):
+                    cmd_args.extend(["-deflicker_model", deflicker_model])
+            
+            # Add AI stitching model if using aistitch
+            if config.get('stitch_type') == 'aistitch':
+                ai_model = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile", "ai_stitcher_v2.ins")
+                if os.path.exists(ai_model):
+                    cmd_args.extend(["-ai_stitching_model", ai_model])
+            
+            # Add bitrate if specified
+            if config.get('bitrate'):
+                cmd_args.extend(["-bitrate", str(config['bitrate'])])
         else:
             # Default to Windows structure
             cmd_args = [
@@ -282,6 +401,50 @@ class Insta360Processor:
         return cmd_args
 
     # Add this to insta360_processor.py
+    async def validate_linux_sdk_setup(self) -> Dict:
+        """Validate Linux SDK setup and dependencies."""
+        validation_results = {
+            "sdk_executable": False,
+            "model_files": False,
+            "compilation_ready": False,
+            "errors": []
+        }
+        
+        try:
+            # Check if SDK executable exists
+            if hasattr(self, 'sdk_executable') and self.sdk_executable and os.path.exists(self.sdk_executable):
+                validation_results["sdk_executable"] = True
+            else:
+                validation_results["errors"].append("SDK executable not found")
+            
+            # Check model files
+            model_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile")
+            if os.path.exists(model_path):
+                required_models = ["ai_stitcher_v2.ins", "colorplus_model.ins"]
+                missing_models = []
+                for model in required_models:
+                    if not os.path.exists(os.path.join(model_path, model)):
+                        missing_models.append(model)
+                
+                if not missing_models:
+                    validation_results["model_files"] = True
+                else:
+                    validation_results["errors"].append(f"Missing model files: {missing_models}")
+            else:
+                validation_results["errors"].append("Model files directory not found")
+            
+            # Check if compilation is possible
+            example_dir = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "example")
+            if os.path.exists(os.path.join(example_dir, "main.cc")):
+                validation_results["compilation_ready"] = True
+            else:
+                validation_results["errors"].append("SDK source files not found for compilation")
+            
+        except Exception as e:
+            validation_results["errors"].append(f"Validation error: {str(e)}")
+        
+        return validation_results
+    
     async def validate_insv_files(self, file_paths: List[str]) -> Dict:
         """Validate .insv files before stitching."""
         validation_results = []
@@ -315,9 +478,24 @@ class Insta360Processor:
         """Stitch Insta360 videos using the MediaSDK with real-time progress monitoring."""
         try:
             if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
-                return {"success": False, "error": "SDK not available", "processing_time_seconds": 0}
+                # 🔧 LINUX SDK: Try to compile example if on Linux and no executable found
+                if self.current_os == "linux":
+                    logger.info("No Linux SDK executable found, attempting to compile example...")
+                    if await self.compile_linux_sdk_example():
+                        # Re-verify SDK installation after compilation
+                        self._verify_sdk_installation()
+                        if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
+                            return {"success": False, "error": "Linux SDK compilation succeeded but executable still not found", "processing_time_seconds": 0}
+                    else:
+                        return {"success": False, "error": "Linux SDK compilation failed", "processing_time_seconds": 0}
+                else:
+                    return {"success": False, "error": "SDK not available", "processing_time_seconds": 0}
             
-            config = configuration or {}
+            # 🔧 LINUX SDK: Use Linux-specific configuration
+            if self.current_os == "linux":
+                config = self._get_linux_sdk_configuration(configuration)
+            else:
+                config = configuration or {}
             
             # 🔧 ENHANCED: OS-specific path handling
             if self.current_os == "windows":
@@ -369,9 +547,28 @@ class Insta360Processor:
             # Try all stitch types until one works
             stitch_types_to_try = ["template", "optflow", "dynamicstitch", "aistitch"]
             
-            working_directory = os.path.dirname(self.sdk_executable)
-            env = os.environ.copy()
-            env['PATH'] = working_directory + os.pathsep + env.get('PATH', '')
+            # 🔧 LINUX SDK: Enhanced working directory and environment setup
+            if self.current_os == "linux":
+                # For Linux, set working directory to the SDK example directory for model file access
+                if "linux-sdk" in self.sdk_executable:
+                    working_directory = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "example")
+                else:
+                    working_directory = os.path.dirname(self.sdk_executable)
+                
+                env = os.environ.copy()
+                # Add SDK library path to LD_LIBRARY_PATH
+                sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1")
+                if os.path.exists(sdk_lib_path):
+                    current_ld_path = env.get('LD_LIBRARY_PATH', '')
+                    env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{current_ld_path}" if current_ld_path else sdk_lib_path
+                
+                # Add working directory to PATH
+                env['PATH'] = working_directory + os.pathsep + env.get('PATH', '')
+            else:
+                # Windows setup
+                working_directory = os.path.dirname(self.sdk_executable)
+                env = os.environ.copy()
+                env['PATH'] = working_directory + os.pathsep + env.get('PATH', '')
             
             start_time = time.time()
             
@@ -589,6 +786,47 @@ class Insta360Processor:
                 "error": str(e)
             }
     
+    async def compile_linux_sdk_example(self) -> bool:
+        """Compile the Linux SDK example if not already compiled."""
+        try:
+            if self.current_os != "linux":
+                return False
+                
+            example_dir = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "example")
+            compiled_exe = os.path.join(example_dir, "testSDKDemo")
+            
+            # Check if already compiled
+            if os.path.exists(compiled_exe):
+                logger.info("Linux SDK example already compiled")
+                return True
+            
+            # Check if source files exist
+            main_cc = os.path.join(example_dir, "main.cc")
+            if not os.path.exists(main_cc):
+                logger.warning("Linux SDK main.cc not found")
+                return False
+            
+            logger.info("Compiling Linux SDK example...")
+            
+            # Run compilation command
+            cmd = ["g++", "main.cc", "-std=c++11", "-lMediaSDK", "-o", "testSDKDemo"]
+            
+            process = await asyncio.get_event_loop().run_in_executor(
+                self.executor,
+                lambda: subprocess.run(cmd, cwd=example_dir, capture_output=True, text=True)
+            )
+            
+            if process.returncode == 0:
+                logger.info("✅ Linux SDK example compiled successfully")
+                return True
+            else:
+                logger.error(f"❌ Linux SDK compilation failed: {process.stderr}")
+                return False
+                
+        except Exception as e:
+            logger.error(f"Error compiling Linux SDK example: {str(e)}")
+            return False
+    
     async def cleanup_temp_files(self, temp_dir: str):
         """Clean up temporary files after processing."""
         try:
@@ -598,6 +836,73 @@ class Insta360Processor:
                 logger.info(f"Cleaned up temp directory: {temp_dir}")
         except Exception as e:
             logger.warning(f"Could not clean up temp directory {temp_dir}: {str(e)}")
+
+    async def get_linux_sdk_status(self) -> Dict:
+        """Get comprehensive Linux SDK status and setup information."""
+        status = {
+            "os": self.current_os,
+            "sdk_available": False,
+            "executable_path": None,
+            "model_files_available": False,
+            "compilation_ready": False,
+            "setup_guide": [],
+            "errors": []
+        }
+        
+        try:
+            # Check if we're on Linux
+            if self.current_os != "linux":
+                status["errors"].append("Not running on Linux")
+                return status
+            
+            # Check SDK executable
+            if hasattr(self, 'sdk_executable') and self.sdk_executable:
+                if os.path.exists(self.sdk_executable):
+                    status["sdk_available"] = True
+                    status["executable_path"] = self.sdk_executable
+                else:
+                    status["errors"].append(f"SDK executable not found: {self.sdk_executable}")
+            else:
+                status["errors"].append("No SDK executable configured")
+            
+            # Check model files
+            model_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "modelfile")
+            if os.path.exists(model_path):
+                required_models = ["ai_stitcher_v2.ins", "colorplus_model.ins", "deflicker_86ccba0d.ins"]
+                available_models = []
+                for model in required_models:
+                    if os.path.exists(os.path.join(model_path, model)):
+                        available_models.append(model)
+                
+                if len(available_models) >= 2:  # At least 2 models available
+                    status["model_files_available"] = True
+                else:
+                    status["errors"].append(f"Missing model files. Available: {available_models}")
+            else:
+                status["errors"].append("Model files directory not found")
+            
+            # Check compilation readiness
+            example_dir = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "example")
+            if os.path.exists(os.path.join(example_dir, "main.cc")):
+                status["compilation_ready"] = True
+            else:
+                status["errors"].append("SDK source files not found")
+            
+            # Generate setup guide
+            if not status["sdk_available"]:
+                status["setup_guide"].extend([
+                    "1. Install Linux SDK: sudo dpkg -i linux-sdk/MediaSDK-3.0.1/libMediaSDK-dev-3.0.1.2-20250418_153137-amd64.deb",
+                    "2. Or compile from source: cd linux-sdk/MediaSDK-3.0.1/example && g++ main.cc -std=c++11 -lMediaSDK -o testSDKDemo",
+                    "3. Make sure the compiled executable is executable: chmod +x testSDKDemo"
+                ])
+            
+            if not status["model_files_available"]:
+                status["setup_guide"].append("4. Verify model files are in linux-sdk/MediaSDK-3.0.1/modelfile/")
+            
+        except Exception as e:
+            status["errors"].append(f"Status check error: {str(e)}")
+        
+        return status
 
 # Global instance
 insta360_processor = Insta360Processor()
