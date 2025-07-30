@@ -65,8 +65,9 @@ class Settings(BaseSettings):
             # Default to Windows SDK for other OS (like macOS)
             self.insta360_sdk_path = "sdk"
         
-        # 🔧 FIXED: Use print instead of logger to avoid circular imports
-        print(f"[SETTINGS] Detected OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
+        # Log the detected OS and SDK path
+        from utils.logger import logger
+        logger.info(f"Detected OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
   
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """
@@ -93,8 +94,8 @@ class Settings(BaseSettings):
         """Get the SDK bin directory path with better path resolution and OS-specific handling"""
         # 🔧 ENHANCED: Better path handling for different OS and setups
         if os.path.isabs(self.insta360_sdk_path):
-            # If absolute path is provided (Linux system installation)
-            bin_path = self.insta360_sdk_path
+            # If absolute path is provided
+            bin_path = os.path.join(self.insta360_sdk_path, "MediaSDK", "bin")
         else:
             # If relative path, resolve from current working directory
             current_dir = os.getcwd()
