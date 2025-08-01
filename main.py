@@ -1,7 +1,5 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-import os
 from api import users, projects, captures, floorplans, stitching
 from database import engine
 import tables
@@ -16,7 +14,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
-# FIXED CORS CONFIGURATION
+# CORS configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

@@ -28,7 +28,9 @@ class Settings(BaseSettings):
     max_upload_workers: int = 4  # Default number of concurrent upload workers
     
     # File upload settings - RESTRICTED TO INSTA360 FILES ONLY
-    max_file_size: int = 5_000_000_000  # 5GB in bytes
+    max_file_size: int = 10_000_000_000  # Change from 5GB to 10GB
+    upload_timeout_minutes: int = 120    # 2 hours timeout
+    chunk_size_mb: int = 100             # 100MB chunks for large files
     
     # Insta360 camera file extensions - ONLY THESE ARE ALLOWED
     # .insp files are Insta360 photo files (360-degree photos, sometimes called "spherical photos")

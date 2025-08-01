@@ -313,6 +313,10 @@ async def delete_capture(
 
 
 
+
+# In your captures.py - REPLACE the upload function with this version:
+# captures.py - JUST REPLACE your upload function with this corrected version
+
 @router.post("/{capture_id}/upload-calibrated", response_model=FileUploadResponse)
 async def upload_file_to_calibrated_capture(
     capture_id: int,
@@ -320,191 +324,158 @@ async def upload_file_to_calibrated_capture(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Upload files to a calibrated capture - Step 4 of MVP workflow with enhanced 500MB+ video handling."""
+    """Upload files to a calibrated capture - CORRECTED to work with fixed processors."""
     start_time = time.time()
     user_id = current_user.get('user_id')
-    logger.info(f"User {user_id} uploading file '{file.filename}' to calibrated capture {capture_id}")
+    
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="No file provided")
+    
+    # 🔧 CORRECTED: Use the fixed file size detection
+    file_size = await s3_manager.get_upload_file_size(file)
+    file_size_gb = file_size / (1024**3) if file_size > 0 else 0
+    logger.info(f"🔄 UPLOAD START: User {user_id} uploading '{file.filename}' ({file_size_gb:.2f}GB) to capture {capture_id}")
     
     try:
-        # Verify capture exists and is calibrated
+        # Existing validation (keep as is)
         capture = db.query(Capture).filter(Capture.id == capture_id).first()
         if not capture:
-            logger.warning(f"Capture {capture_id} not found for file upload")
             raise HTTPException(status_code=404, detail="Capture not found")
 
-        # Allow uploads if calibrated OR already has files uploaded
         if capture.status not in ['calibrated', 'files_uploaded']:
-            logger.warning(f"Capture {capture_id} is not calibrated (status: {capture.status})")
-            raise HTTPException(
-                status_code=400, 
-                detail="Capture must be calibrated before uploading files"
-            )
+            raise HTTPException(status_code=400, detail="Capture must be calibrated before uploading files")
 
-        # Validate file extension for Insta360 files only
         is_supported, file_category = settings.is_supported_file_extension(file.filename)
         if not is_supported:
-            logger.warning(f"Unsupported file type '{file.filename}' upload attempt")
-            raise HTTPException(
-                status_code=400, 
-                detail=f"Only Insta360 files are supported. Allowed extensions: {settings.insta360_photo_extensions + settings.insta360_video_extensions}"
-            )
+            raise HTTPException(status_code=400, detail=f"Only Insta360 files are supported")
 
-        logger.info(f"File '{file.filename}' validated as {file_category} type")
+        logger.info(f"✅ VALIDATION PASSED: {file.filename}")
 
-        # 🚀 FIXED: Enhanced file size detection and 500MB+ video handling
-        file_size = await s3_manager.get_upload_file_size(file)
-        file_size_mb = file_size / (1024 * 1024)
-        
-        logger.info(f"Detected file size: {file_size_mb:.2f}MB for {file.filename}")
-        
-        # 🔧 FIX: Determine if this is a large video file requiring special handling
-        # The issue was that file_category should be "insta360_video", not just "video"
-        is_large_video = (
-            file_category == "insta360_video" and  # 🔧 FIXED: Check against the actual category returned
-            file_size > 500 * 1024 * 1024  # 500MB threshold
-        )
-        
-        # Log the decision process for debugging
-        logger.info(f"File category: {file_category}, File size: {file_size_mb:.2f}MB, Is large video: {is_large_video}")
-        
-        if is_large_video:
-            logger.info(f"Large video detected: {file.filename} ({file_size_mb:.2f}MB) - using optimized multipart upload")
-            
-            # Use enhanced multipart upload for large videos
+        # 🔧 CORRECTED: Use the corrected upload methods from s3_helpers.py
+        if file_size > 1024 * 1024 * 1024:  # If > 1GB
+            logger.info(f"📤 LARGE FILE UPLOAD: {file.filename}")
             upload_info = await s3_manager.upload_large_video_to_capture(
-                file, 
-                capture.project_id, 
-                capture_id, 
-                file_category,
-                file_size
+                file, capture.project_id, capture_id, file_category, file_size
             )
         else:
-            # Use existing upload method for smaller files
-            upload_method_reason = "small file" if file_size <= 500 * 1024 * 1024 else "not video"
-            logger.info(f"Standard upload for file: {file.filename} ({file_size_mb:.2f}MB) - reason: {upload_method_reason}")
+            logger.info(f"📁 STANDARD UPLOAD: {file.filename}")
             upload_info = await s3_manager.upload_file_to_capture(
-                file, 
-                capture.project_id, 
-                capture_id, 
-                file_category
+                file, capture.project_id, capture_id, file_category
             )
 
         if not upload_info:
-            logger.error(f"S3 upload failed for file '{file.filename}' to capture {capture_id}")
-            raise HTTPException(status_code=500, detail="Failed to upload file")
+            logger.error(f"❌ S3 UPLOAD FAILED: {file.filename}")
+            raise HTTPException(status_code=500, detail="Failed to upload file to S3")
 
-        # Create file record in the database
-        db_file = ProjectFile(
-            project_id=capture.project_id,
-            capture_id=capture_id,
-            file_name=upload_info["original_filename"],
-            file_type=upload_info["content_type"],
-            file_size=upload_info["size"],
-            s3_key=upload_info["s3_key"],
-            s3_url=upload_info["s3_url"]
-        )
+        logger.info(f"✅ S3 UPLOAD SUCCESS: {file.filename} - Size: {upload_info['size']} bytes")
 
-        db.add(db_file)
-        db.commit()
-        db.refresh(db_file)
+        # 🔧 CORRECTED: Database record creation
+        try:
+            logger.info(f"💾 CREATING DB RECORD: {file.filename}")
+            
+            db_file = ProjectFile(
+                project_id=capture.project_id,
+                capture_id=capture_id,
+                file_name=upload_info["original_filename"],
+                file_type=upload_info["content_type"],
+                file_size=upload_info["size"],
+                s3_key=upload_info["s3_key"],
+                s3_url=upload_info["s3_url"]
+            )
 
-        # 🔧 FIXED: Update video count and check for auto-stitching trigger
+            db.add(db_file)
+            db.commit()
+            db.refresh(db_file)
+            
+            logger.info(f"✅ DB RECORD CREATED: File ID {db_file.id}")
+            
+        except Exception as db_error:
+            logger.error(f"❌ DB RECORD FAILED: {str(db_error)}")
+            # Clean up S3 upload
+            try:
+                await s3_manager.delete_file_by_s3_key(upload_info["s3_key"])
+            except:
+                pass
+            raise HTTPException(status_code=500, detail="Failed to save file record")
+
+        # 🔧 CORRECTED: Update capture status
+        logger.info(f"🔍 UPDATING CAPTURE STATUS")
+        
         video_count = db.query(ProjectFile).filter(
             ProjectFile.capture_id == capture_id,
             ProjectFile.file_type.like('%video%'),
             ProjectFile.file_name.like('%.insv')
         ).count()
         
-        # Update capture with video count
         capture.video_count = video_count
         
-        # 🔧 FIXED: More permissive auto-stitch trigger conditions
-        auto_stitch_triggered = False
-        should_trigger_stitching = (
-            video_count >= 2 and 
-            capture.auto_stitch_enabled and 
-            capture.stitching_status in ['pending', 'ready']  # Allow both pending and ready
-        )
-        
-        logger.info(f"Auto-stitch check: video_count={video_count}, auto_stitch_enabled={capture.auto_stitch_enabled}, stitching_status={capture.stitching_status}, should_trigger={should_trigger_stitching}")
-        
-        if should_trigger_stitching:
-            logger.info(f"🚀 Auto-stitching triggered for capture {capture_id} with {video_count} videos")
-            
-            # Update status immediately
-            capture.stitching_status = 'processing'
-            capture.stitching_started_at = datetime.now()
-            capture.stitching_progress = 0
-            capture.stitching_error = None  # Clear any previous errors
-            db.commit()  # Commit status change immediately
-            
-            # 🔧 FIXED: Import and use the auto-stitching function properly
-            try:
-                from api.stitching import get_auto_stitching_function
-                auto_stitch_function = get_auto_stitching_function()
-                
-                # 🔧 FIXED: Use ensure_future for better task management
-                task = asyncio.ensure_future(auto_stitch_function(capture_id, capture.project_id))
-                auto_stitch_triggered = True
-                logger.info(f"✅ Background auto-stitching task created for capture {capture_id}")
-                
-                # Optional: Add task callback for completion tracking
-                def on_stitching_complete(task_result):
-                    if task_result.exception():
-                        logger.error(f"Auto-stitching task failed for capture {capture_id}: {task_result.exception()}")
-                        # Update database with failure status
-                        try:
-                            db_session = next(get_db())
-                            failed_capture = db_session.query(Capture).filter(Capture.id == capture_id).first()
-                            if failed_capture:
-                                failed_capture.stitching_status = 'failed'
-                                failed_capture.stitching_error = str(task_result.exception())
-                                db_session.commit()
-                        except Exception as db_error:
-                            logger.error(f"Failed to update capture status after stitching failure: {str(db_error)}")
-                    else:
-                        logger.info(f"✅ Auto-stitching task completed successfully for capture {capture_id}")
-                
-                task.add_done_callback(on_stitching_complete)
-                
-            except Exception as e:
-                logger.error(f"❌ Failed to start auto-stitching task for capture {capture_id}: {str(e)}")
-                capture.stitching_status = 'failed'
-                capture.stitching_error = f"Failed to start stitching: {str(e)}"
-                auto_stitch_triggered = False
-                db.commit()
-        else:
-            if video_count >= 2:
-                logger.info(f"Auto-stitching not triggered: auto_stitch_enabled={capture.auto_stitch_enabled}, stitching_status={capture.stitching_status}")
-            else:
-                logger.info(f"Insufficient videos for auto-stitching: {video_count}/2 required")
-        
-        # Update status only if it's still 'calibrated'
         if capture.status == 'calibrated':
             capture.status = 'files_uploaded'
         
+        # Commit status change first
         db.commit()
-        logger.info(f"Updated capture {capture_id} status to 'files_uploaded' with {video_count} videos")
+        logger.info(f"✅ CAPTURE UPDATED: Status={capture.status}, Videos={video_count}")
 
+        # 🔧 CORRECTED: Auto-stitching with the corrected processor
+        auto_stitch_triggered = False
+        
+        should_trigger_stitching = (
+            video_count >= 2 and 
+            capture.auto_stitch_enabled and 
+            capture.stitching_status in ['pending', 'ready']
+        )
+        
+        if should_trigger_stitching:
+            logger.info(f"🚀 AUTO-STITCH TRIGGER: {video_count} videos ready")
+            
+            try:
+                # Update stitching status
+                capture.stitching_status = 'processing'
+                capture.stitching_started_at = datetime.now()
+                capture.stitching_progress = 0
+                capture.stitching_error = None
+                db.commit()
+                
+                # 🔧 CORRECTED: Use the corrected stitching function
+                from api.stitching import get_auto_stitching_function
+                auto_stitch_function = get_auto_stitching_function()
+                
+                # Create task but don't await it
+                asyncio.create_task(auto_stitch_function(capture_id, capture.project_id))
+                auto_stitch_triggered = True
+                
+                logger.info(f"✅ BACKGROUND STITCHING STARTED: Capture {capture_id}")
+                
+            except Exception as stitch_error:
+                logger.error(f"⚠️ AUTO-STITCH START FAILED: {str(stitch_error)}")
+                # Don't fail the upload if stitching fails to start
+                capture.stitching_status = 'failed'
+                capture.stitching_error = f"Failed to start: {str(stitch_error)}"
+                db.commit()
+        else:
+            logger.info(f"ℹ️ AUTO-STITCH NOT TRIGGERED: videos={video_count}, enabled={capture.auto_stitch_enabled}, status={capture.stitching_status}")
+
+        # 🔧 CORRECTED: Send response immediately
         total_elapsed = time.time() - start_time
-        upload_method = "large_video_multipart" if is_large_video else "standard"
+        logger.info(f"🎉 UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
         
-        logger.info(f"Successfully uploaded file '{file.filename}' ({file_size_mb:.2f}MB) to capture {capture_id} in {total_elapsed:.2f}s using {upload_method} method")
+        # Prepare response
+        response_data = {
+            **upload_info,
+            "video_count_after_upload": video_count,
+            "auto_stitch_triggered": auto_stitch_triggered,
+            "capture_status": capture.status,
+            "upload_time_seconds": round(total_elapsed, 2)
+        }
         
-        # Add upload method info to response
-        upload_info["upload_method"] = upload_method
-        upload_info["is_large_video"] = is_large_video
-        upload_info["video_count_after_upload"] = video_count
-        upload_info["auto_stitch_triggered"] = auto_stitch_triggered
-        
-        return upload_info
+        return response_data
 
     except HTTPException:
         raise
     except Exception as e:
         total_elapsed = time.time() - start_time
-        logger.error(f"Unexpected error uploading file '{file.filename}' to capture {capture_id} after {total_elapsed:.2f}s: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"File upload failed: {str(e)}")
+        logger.error(f"❌ UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
 
     
 @router.get("/{capture_id}/files", response_model=List[FileResponse])

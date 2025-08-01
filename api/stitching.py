@@ -106,37 +106,42 @@ def get_stitched_videos(
 
 # ============ BACKGROUND STITCHING FUNCTIONS ============
 
+# stitching.py - JUST REPLACE your background functions with these corrected versions
+
+# ============ CORRECTED BACKGROUND STITCHING FUNCTIONS ============
+
 async def _start_auto_stitching(capture_id: int, project_id: int):
-    """Background task to start auto-stitching for a capture with progress monitoring."""
+    """🔧 CORRECTED: Background stitching that works with the fixed processors."""
+    temp_dir = None
+    db = None
+    
     try:
-        logger.info(f"Starting auto-stitching for capture {capture_id}")
+        logger.info(f"🚀 AUTO-STITCHING START: Capture {capture_id}")
         
-        # Import progress monitor
-        from utils.insta360_processor import progress_monitor
-        
-        # Download videos for stitching
+        # 🔧 CORRECTED: Use the fixed download method from insta360_processor
         local_paths, temp_dir = await insta360_processor.download_videos_for_stitching(capture_id, project_id)
         
         # Update progress - download complete
-        await progress_monitor.update_capture_progress(capture_id, 10, "processing")
+        from utils.insta360_processor import progress_monitor
+        await progress_monitor.update_capture_progress(capture_id, 15, "processing")
         
         # Generate output path
         output_filename = f"stitched_video_{capture_id}_{int(time.time())}.mp4"
         output_path = os.path.join(temp_dir, output_filename)
         
-        # Configure stitching
+        # 🔧 CORRECTED: Use appropriate configuration
         configuration = {
-            'stitch_type': 'optflow',
+            'stitch_type': 'template',  # Start with fastest method
             'output_width': 1920,
             'output_height': 960,
-            'enable_cuda': True,
+            'enable_cuda': False,  # Disable for compatibility
             'enable_stitchfusion': True
         }
         
         # Update progress - starting stitching
-        await progress_monitor.update_capture_progress(capture_id, 15, "processing")
+        await progress_monitor.update_capture_progress(capture_id, 20, "processing")
         
-        # Perform stitching with progress monitoring
+        # 🔧 CORRECTED: Use the fixed stitching method
         stitch_result = await insta360_processor.stitch_videos(
             local_paths, 
             output_path, 
@@ -148,48 +153,56 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
             # Update progress - stitching complete, starting upload
             await progress_monitor.update_capture_progress(capture_id, 95, "processing")
             
-            # Upload stitched video
+            # 🔧 CORRECTED: Use the fixed upload method
             upload_result = await insta360_processor.upload_stitched_video(
                 output_path, capture_id, project_id, configuration['stitch_type']
             )
             
             if upload_result['success']:
-                # Update capture status to complete
-                db = next(get_db())
-                capture = db.query(Capture).filter(Capture.id == capture_id).first()
-                if capture:
-                    capture.stitching_status = 'complete'
-                    capture.stitching_completed_at = datetime.now()
-                    capture.stitching_progress = 100
-                    db.commit()
+                # 🔧 CORRECTED: Update database with proper connection management
+                try:
+                    db = next(get_db())
+                    capture = db.query(Capture).filter(Capture.id == capture_id).first()
+                    if capture:
+                        capture.stitching_status = 'complete'
+                        capture.stitching_completed_at = datetime.now()
+                        capture.stitching_progress = 100
+                        db.commit()
+                finally:
+                    if db:
+                        db.close()
                 
-                logger.info(f"Auto-stitching completed successfully for capture {capture_id}")
+                logger.info(f"🎉 AUTO-STITCHING SUCCESS: Capture {capture_id}")
             else:
-                raise RuntimeError(f"Failed to upload stitched video: {upload_result.get('error')}")
+                raise RuntimeError(f"Upload failed: {upload_result.get('error')}")
         else:
             raise RuntimeError(f"Stitching failed: {stitch_result.get('error')}")
         
-        # Clean up temp files
-        await insta360_processor.cleanup_temp_files(temp_dir)
-        
     except Exception as e:
-        logger.error(f"Auto-stitching failed for capture {capture_id}: {str(e)}")
+        logger.error(f"❌ AUTO-STITCHING FAILED: Capture {capture_id} - {str(e)}")
         
-        # Update capture status to failed
-        from utils.insta360_processor import progress_monitor
-        await progress_monitor.update_capture_progress(capture_id, 0, "failed")
+        # 🔧 CORRECTED: Update status with proper connection management
         try:
-            db = next(get_db())
+            from utils.insta360_processor import progress_monitor
+            await progress_monitor.update_capture_progress(capture_id, 0, "failed")
+            
+            if not db:
+                db = next(get_db())
             capture = db.query(Capture).filter(Capture.id == capture_id).first()
             if capture:
                 capture.stitching_error = str(e)
                 db.commit()
         except Exception as db_error:
             logger.error(f"Failed to update capture status: {str(db_error)}")
-
-
-# ============ EXPORT FUNCTIONS FOR USE IN OTHER MODULES ============
+        finally:
+            if db:
+                db.close()
+    
+    finally:
+        # 🔧 CORRECTED: Always clean up temp files using the fixed cleanup method
+        if temp_dir:
+            await insta360_processor.cleanup_temp_files(temp_dir)
 
 def get_auto_stitching_function():
-    """Export the auto-stitching function for use in captures.py"""
+    """Export the corrected auto-stitching function for use in captures.py"""
     return _start_auto_stitching
