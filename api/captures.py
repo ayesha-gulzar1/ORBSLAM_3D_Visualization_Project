@@ -313,10 +313,6 @@ async def delete_capture(
 
 
 
-
-# In your captures.py - REPLACE the upload function with this version:
-# captures.py - JUST REPLACE your upload function with this corrected version
-
 @router.post("/{capture_id}/upload-calibrated", response_model=FileUploadResponse)
 async def upload_file_to_calibrated_capture(
     capture_id: int,
@@ -459,9 +455,10 @@ async def upload_file_to_calibrated_capture(
         total_elapsed = time.time() - start_time
         logger.info(f"🎉 UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
         
-        # Prepare response
+        # 🔧 FIX: Prepare response with required s3_upload_time_seconds field
         response_data = {
             **upload_info,
+            "s3_upload_time_seconds": round(total_elapsed, 2),  # 🔧 ADDED MISSING FIELD
             "video_count_after_upload": video_count,
             "auto_stitch_triggered": auto_stitch_triggered,
             "capture_status": capture.status,
@@ -476,7 +473,6 @@ async def upload_file_to_calibrated_capture(
         total_elapsed = time.time() - start_time
         logger.error(f"❌ UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
-
     
 @router.get("/{capture_id}/files", response_model=List[FileResponse])
 def get_calibrated_capture_files(

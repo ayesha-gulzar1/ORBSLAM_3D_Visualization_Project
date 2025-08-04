@@ -537,6 +537,86 @@ class S3Manager:
 
     # ============ DIRECTORY MANAGEMENT ============
 
+    async def create_project_structure(self, project_id: int) -> str:
+        """Create the S3 directory structure for a new project."""
+        project_path = f"{settings.s3_prefix}{project_id}"
+        
+        directories = [
+            f"{project_path}/",
+            f"{project_path}/captures/",
+            f"{project_path}/floor_plans/",
+            f"{project_path}/exports/"
+        ]
+        
+        try:
+            for directory in directories:
+                await self.upload_file_object(b"", directory + ".keep", "text/plain")
+                logger.info(f"Created project directory: {directory}")
+            
+            logger.info(f"Successfully created S3 structure for project {project_id}")
+            return project_path
+            
+        except Exception as e:
+            logger.error(f"Failed to create S3 project structure for project {project_id}: {e}")
+            raise
+
+    async def delete_project_directory(self, project_id: int) -> bool:
+        """Delete entire project directory from S3."""
+        try:
+            project_prefix = f"{settings.s3_prefix}{project_id}/"
+            
+            # List all objects with this prefix
+            response = await asyncio.get_event_loop().run_in_executor(
+                self.executor,
+                lambda: self.s3_client.list_objects_v2(
+                    Bucket=self.bucket_name,
+                    Prefix=project_prefix
+                )
+            )
+            
+            if 'Contents' in response:
+                # Delete all objects
+                objects_to_delete = [{'Key': obj['Key']} for obj in response['Contents']]
+                
+                if objects_to_delete:
+                    await asyncio.get_event_loop().run_in_executor(
+                        self.executor,
+                        lambda: self.s3_client.delete_objects(
+                            Bucket=self.bucket_name,
+                            Delete={'Objects': objects_to_delete}
+                        )
+                    )
+                    logger.info(f"Deleted {len(objects_to_delete)} objects from project {project_id}")
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to delete project directory {project_id}: {e}")
+            return False
+
+    async def delete_multiple_objects(self, s3_keys: List[str]) -> bool:
+        """Delete multiple objects from S3."""
+        try:
+            if not s3_keys:
+                return True
+                
+            objects_to_delete = [{'Key': key} for key in s3_keys]
+            
+            await asyncio.get_event_loop().run_in_executor(
+                self.executor,
+                lambda: self.s3_client.delete_objects(
+                    Bucket=self.bucket_name,
+                    Delete={'Objects': objects_to_delete}
+                )
+            )
+            
+            logger.info(f"Successfully deleted {len(s3_keys)} objects from S3")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to delete multiple objects: {e}")
+            return False
+            
     async def create_capture_structure(self, project_id: int, capture_id: int) -> str:
         """Create the S3 directory structure for a new capture."""
         capture_path = f"{settings.s3_prefix}{project_id}/captures/{capture_id}"

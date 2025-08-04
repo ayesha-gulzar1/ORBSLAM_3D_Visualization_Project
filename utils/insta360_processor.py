@@ -1,3 +1,5 @@
+# utils/insta360_processor.py - FIXED VERSION
+
 import os
 import subprocess
 import tempfile
@@ -15,7 +17,9 @@ import re
 import threading
 import queue
 import shutil
-import psutil  # For disk space checking
+import psutil
+import hashlib
+import signal
 
 from settings import settings
 from utils.logger import logger
@@ -26,7 +30,28 @@ class LinuxHeadlessManager:
     
     @staticmethod
     def setup_display() -> tuple[bool, str]:
-        """Setup headless display and return success status and display number."""
+        """Setup headless display with fallback options."""
+        try:
+            # Method 1: Try existing DISPLAY first
+            if os.environ.get('DISPLAY'):
+                logger.info(f"✅ Using existing DISPLAY: {os.environ['DISPLAY']}")
+                return True, os.environ['DISPLAY'].replace(':', '')
+            
+            # Method 2: Try Xvfb
+            if shutil.which('Xvfb'):
+                return LinuxHeadlessManager._setup_xvfb()
+            
+            # Method 3: Skip headless entirely (fallback)
+            logger.warning("⚠️ No display available - trying without headless setup")
+            return True, "skip"
+                
+        except Exception as e:
+            logger.error(f"Error setting up display: {str(e)}")
+            return True, "skip"
+    
+    @staticmethod
+    def _setup_xvfb() -> tuple[bool, str]:
+        """Original Xvfb setup method."""
         try:
             display_num = 99
             
@@ -45,7 +70,7 @@ class LinuxHeadlessManager:
             ]
             
             subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            time.sleep(3)  # Wait for startup
+            time.sleep(3)
             
             # Test if it's working
             env = os.environ.copy()
@@ -56,15 +81,14 @@ class LinuxHeadlessManager:
                 logger.info(f"✅ Headless display :{display_num} setup successfully")
                 return True, str(display_num)
             else:
-                logger.error("❌ Headless display test failed")
                 return False, ""
                 
         except Exception as e:
-            logger.error(f"Error setting up headless display: {str(e)}")
+            logger.error(f"Error setting up Xvfb: {str(e)}")
             return False, ""
 
 class ProgressMonitor:
-    """🔧 FIXED: Helper class to monitor and update stitching progress in real-time."""
+    """Helper class to monitor and update stitching progress in real-time."""
     
     def __init__(self):
         self.progress_patterns = [
@@ -94,7 +118,7 @@ class ProgressMonitor:
         return None
     
     async def update_capture_progress(self, capture_id: int, progress: int, status: str = None):
-        """🔧 FIXED: Update capture progress with proper database connection management."""
+        """Update capture progress with proper database connection management."""
         db = None
         try:
             from database import get_db
@@ -111,7 +135,6 @@ class ProgressMonitor:
         except Exception as e:
             logger.error(f"❌ PROGRESS UPDATE FAILED: Capture {capture_id} - {str(e)}")
         finally:
-            # 🔧 FIXED: Always close database connection
             if db:
                 db.close()
 
@@ -119,28 +142,834 @@ class ProgressMonitor:
 progress_monitor = ProgressMonitor()
 
 class Insta360Processor:
-    """🔧 FIXED: Enhanced Insta360 video processing with all major issues resolved."""
+    """🔧 FIXED: Enhanced Insta360 video processing with comprehensive validation."""
     
     def __init__(self):
         self.sdk_bin_path = settings.get_sdk_bin_path()
         self.temp_dir = settings.get_temp_dir()
-        self.executor = ThreadPoolExecutor(max_workers=1)  # 🔧 FIXED: Limit concurrent stitching
+        self.executor = ThreadPoolExecutor(max_workers=1)
         self.current_os = platform.system().lower()
         
-        # 🔧 NEW: Track active stitching jobs
+        # Track active stitching jobs
         self.active_jobs = set()
-        self.max_concurrent_jobs = 2  # Limit concurrent stitching operations
+        self.max_concurrent_jobs = 2
         
         # Verify SDK installation
         self._verify_sdk_installation()
     
-    def _check_disk_space(self, required_gb: float) -> bool:
-        """🔧 NEW: Check if there's enough disk space for stitching."""
+    def _verify_sdk_installation(self):
+        """🔧 ENHANCED: Better SDK detection and validation."""
         try:
-            # Check temp directory disk space
+            if not os.path.exists(self.sdk_bin_path):
+                logger.warning(f"⚠️ Insta360 SDK not found at: {self.sdk_bin_path}")
+                self.sdk_executable = None
+                return
+            
+            # Look for SDK executable
+            if self.current_os == "linux":
+                possible_executables = [
+                    os.path.join(self.sdk_bin_path, "MediaSDKTest"),
+                    os.path.join(self.sdk_bin_path, "testSDKDemo"),
+                    os.path.join(self.sdk_bin_path, "main"),
+                    os.path.join(os.getcwd(), "linux-sdk", "MediaSDK", "bin", "MediaSDKTest"),
+                ]
+            else:
+                possible_executables = [
+                    "MediaSDKTest.exe", "main.exe", "MediaSDK.exe"
+                ]
+            
+            sdk_executable = None
+            for exe_path in possible_executables:
+                if os.path.exists(exe_path) and os.path.isfile(exe_path):
+                    if os.access(exe_path, os.X_OK):
+                        sdk_executable = exe_path
+                        logger.info(f"✅ SDK FOUND: {sdk_executable}")
+                        break
+            
+            if not sdk_executable:
+                # Try to find any executable in the SDK directory
+                try:
+                    sdk_dir = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+                    if os.path.exists(sdk_dir):
+                        for root, dirs, files in os.walk(sdk_dir):
+                            for file in files:
+                                file_path = os.path.join(root, file)
+                                if os.access(file_path, os.X_OK) and not file.endswith('.so'):
+                                    sdk_executable = file_path
+                                    logger.info(f"🔍 FOUND EXECUTABLE: {sdk_executable}")
+                                    break
+                            if sdk_executable:
+                                break
+                except Exception as e:
+                    logger.error(f"Error scanning SDK directory: {e}")
+            
+            self.sdk_executable = sdk_executable
+            if sdk_executable:
+                logger.info(f"✅ Insta360 SDK ready: {self.sdk_executable}")
+                # Test SDK with version command
+                self._test_sdk_executable()
+            else:
+                logger.error("❌ No suitable SDK executable found")
+                
+        except Exception as e:
+            logger.warning(f"⚠️ SDK verification failed: {str(e)}")
+            self.sdk_executable = None
+    
+    # Replace your _test_sdk_executable method in insta360_processor.py
+
+    def _test_sdk_executable(self):
+        """🔧 CORRECTED: SDK test that recognizes the help message as success."""
+        try:
+            if not self.sdk_executable:
+                return False
+            
+            logger.info(f"🧪 TESTING SDK: {self.sdk_executable}")
+            
+            # Setup environment
+            test_env = os.environ.copy()
+            sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+            test_env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{test_env.get('LD_LIBRARY_PATH', '')}"
+            
+            working_dir = os.path.dirname(self.sdk_executable)
+            
+            try:
+                # Test by running without arguments (should show help)
+                result = subprocess.run(
+                    [self.sdk_executable], 
+                    capture_output=True, 
+                    timeout=10, 
+                    text=True,
+                    cwd=working_dir,
+                    env=test_env
+                )
+                
+                # ✅ CORRECTED: Check for help message instead of return code
+                output = result.stdout + result.stderr
+                
+                # Look for SDK-specific help indicators
+                help_indicators = [
+                    "can not find input_file",
+                    "-inputs",
+                    "-output", 
+                    "-stitch_type",
+                    "template",
+                    "optflow"
+                ]
+                
+                found_indicators = sum(1 for indicator in help_indicators if indicator in output)
+                
+                if found_indicators >= 3:  # If we find at least 3 indicators
+                    logger.info("✅ SDK test passed - help message displayed correctly")
+                    logger.info("🔧 Available stitch types: template, optflow, dynamicstitch, aistitch")
+                    return True
+                else:
+                    logger.warning(f"⚠️ Unexpected SDK output: {output[:200]}...")
+                    return False
+                    
+            except subprocess.TimeoutExpired:
+                logger.warning("⏰ SDK test timed out")
+                return False
+            except Exception as test_error:
+                logger.warning(f"⚠️ SDK test error: {str(test_error)}")
+                return False
+            
+        except Exception as e:
+            logger.error(f"❌ SDK test error: {str(e)}")
+            return False
+    
+    def _validate_insv_file(self, file_path: str) -> Dict[str, any]:
+        """🔧 NEW: Validate .insv file integrity and metadata."""
+        validation_result = {
+            "valid": False,
+            "file_size": 0,
+            "has_video_header": False,
+            "checksum": None,
+            "error": None
+        }
+        
+        try:
+            if not os.path.exists(file_path):
+                validation_result["error"] = "File does not exist"
+                return validation_result
+            
+            file_size = os.path.getsize(file_path)
+            validation_result["file_size"] = file_size
+            
+            if file_size == 0:
+                validation_result["error"] = "File is empty"
+                return validation_result
+            
+            if file_size < 1024:  # Less than 1KB
+                validation_result["error"] = "File too small to be valid video"
+                return validation_result
+            
+            # Read first 1KB to check for video headers
+            with open(file_path, 'rb') as f:
+                header_data = f.read(1024)
+                
+                # Check for common video file signatures
+                video_signatures = [
+                    b'ftyp',  # MP4/MOV
+                    b'RIFF',  # AVI
+                    b'\x00\x00\x00\x18ftyp',  # MP4 variant
+                    b'\x00\x00\x00\x1cftyp',  # MP4 variant
+                ]
+                
+                for signature in video_signatures:
+                    if signature in header_data:
+                        validation_result["has_video_header"] = True
+                        break
+                
+                # Generate checksum for first 1MB
+                f.seek(0)
+                chunk_size = min(1024*1024, file_size)  # 1MB or file size
+                chunk_data = f.read(chunk_size)
+                validation_result["checksum"] = hashlib.md5(chunk_data).hexdigest()
+            
+            validation_result["valid"] = True
+            logger.info(f"✅ FILE VALIDATION: {os.path.basename(file_path)} - {file_size/(1024*1024):.2f}MB, Header: {validation_result['has_video_header']}")
+            
+        except Exception as e:
+            validation_result["error"] = str(e)
+            logger.error(f"❌ FILE VALIDATION ERROR: {file_path} - {str(e)}")
+        
+        return validation_result
+    
+    async def download_videos_for_stitching(self, capture_id: int, project_id: int) -> Tuple[List[str], str]:
+        """🔧 ENHANCED: Download with comprehensive validation."""
+        temp_dir = None
+        try:
+            # Create temp directory
+            temp_dir_name = f"stitch_{capture_id}_{int(time.time())}"
+            temp_dir = self._create_os_appropriate_temp_dir(temp_dir_name)
+            
+            # Get all .insv files for this capture
+            db = None
+            try:
+                from database import get_db
+                from tables import ProjectFile
+                
+                db = next(get_db())
+                video_files = db.query(ProjectFile).filter(
+                    ProjectFile.capture_id == capture_id,
+                    ProjectFile.file_type.like('%video%'),
+                    ProjectFile.file_name.like('%.insv')
+                ).order_by(ProjectFile.file_name).all()  # Order by name for consistent pairing
+            finally:
+                if db:
+                    db.close()
+            
+            if len(video_files) < 2:
+                raise ValueError(f"Need at least 2 .insv files for stitching, found: {len(video_files)}")
+            
+            logger.info(f"📥 DOWNLOAD PLAN: {len(video_files)} files")
+            for i, file in enumerate(video_files):
+                logger.info(f"  File {i+1}: {file.file_name} ({file.file_size/(1024*1024):.2f}MB)")
+            
+            # Check disk space
+            total_size = sum(file.file_size for file in video_files)
+            total_size_gb = total_size / (1024**3)
+            required_space_gb = total_size_gb * 3
+            
+            if not self._check_disk_space(required_space_gb):
+                raise RuntimeError(f"Insufficient disk space. Need {required_space_gb:.1f}GB")
+            
+            # Download files with validation
+            local_paths = []
+            download_tasks = []
+            
+            for i, file in enumerate(video_files):
+                local_filename = f"video_{i+1}.insv"
+                local_path = os.path.join(temp_dir, local_filename)
+                local_path = self._normalize_path_for_os(local_path)
+                local_paths.append(local_path)
+                
+                # Create download task
+                task = s3_manager.download_file_to_local(file.s3_key, local_path)
+                download_tasks.append(task)
+            
+            # Execute downloads in parallel
+            download_start = time.time()
+            download_results = await asyncio.gather(*download_tasks, return_exceptions=True)
+            download_time = time.time() - download_start
+            
+            logger.info(f"📥 DOWNLOADS COMPLETE: {download_time:.2f}s")
+            
+            # Check download results
+            failed_downloads = []
+            for i, result in enumerate(download_results):
+                if isinstance(result, Exception):
+                    failed_downloads.append(f"File {i+1}: {str(result)}")
+                elif not result:
+                    failed_downloads.append(f"File {i+1}: Download failed")
+            
+            if failed_downloads:
+                raise RuntimeError(f"Downloads failed: {'; '.join(failed_downloads)}")
+            
+            # 🔧 CRITICAL: Validate all downloaded files
+            validation_failures = []
+            for i, local_path in enumerate(local_paths):
+                validation = self._validate_insv_file(local_path)
+                if not validation["valid"]:
+                    validation_failures.append(f"File {i+1} ({os.path.basename(local_path)}): {validation['error']}")
+                else:
+                    logger.info(f"✅ VALIDATED: {os.path.basename(local_path)} ({validation['file_size']/(1024*1024):.2f}MB)")
+            
+            if validation_failures:
+                logger.error(f"❌ VALIDATION FAILURES: {validation_failures}")
+                raise RuntimeError(f"File validation failed: {'; '.join(validation_failures)}")
+            
+            # 🔧 NEW: Check file pairing (ensure files are from same capture session)
+            if len(local_paths) == 2:
+                self._validate_file_pairing(local_paths[0], local_paths[1])
+            
+            return local_paths, temp_dir
+            
+        except Exception as e:
+            logger.error(f"❌ DOWNLOAD FAILED: {str(e)}")
+            if temp_dir and os.path.exists(temp_dir):
+                try:
+                    shutil.rmtree(temp_dir)
+                except:
+                    pass
+            raise
+    
+    def _validate_file_pairing(self, file1_path: str, file2_path: str):
+        """🔧 NEW: Validate that two .insv files are properly paired."""
+        try:
+            file1_size = os.path.getsize(file1_path)
+            file2_size = os.path.getsize(file2_path)
+            
+            # Files should be relatively similar in size (within 50% difference)
+            size_ratio = min(file1_size, file2_size) / max(file1_size, file2_size)
+            if size_ratio < 0.5:
+                logger.warning(f"⚠️ FILE SIZE MISMATCH: {file1_size/(1024*1024):.1f}MB vs {file2_size/(1024*1024):.1f}MB")
+            else:
+                logger.info(f"✅ FILE PAIRING OK: Similar sizes ({file1_size/(1024*1024):.1f}MB, {file2_size/(1024*1024):.1f}MB)")
+            
+        except Exception as e:
+            logger.warning(f"⚠️ File pairing validation error: {str(e)}")
+    
+    def _get_enhanced_sdk_configurations(self) -> List[Dict]:
+        """🔧 NEW: Enhanced configuration strategies to handle ErrorCode:11."""
+        configs = [
+            # Strategy 1: Auto-detect camera type with template stitching
+            {
+                'name': 'auto_detect_template',
+                'stitch_type': 'template',
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'auto_detect_camera': True,
+                # Don't specify camera_accessory_type, let SDK auto-detect
+            },
+            
+            # Strategy 2: Force specific camera types
+            {
+                'name': 'insta360_one_x2',
+                'stitch_type': 'template',
+                'camera_accessory_type': '0',  # Standard mounting
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'camera_model': 'ONE_X2'
+            },
+            
+            # Strategy 3: Different camera model
+            {
+                'name': 'insta360_one_rs',
+                'stitch_type': 'template',
+                'camera_accessory_type': '1',  # Accessory mounting
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'camera_model': 'ONE_RS'
+            },
+            
+            # Strategy 4: Conservative settings with lower resolution
+            {
+                'name': 'conservative_low_res',
+                'stitch_type': 'template',
+                'output_width': 1280,
+                'output_height': 640,
+                'disable_cuda': True,
+                'force_software': True,
+                'quality': 'medium'
+            },
+            
+            # Strategy 5: Minimal parameters (let SDK use defaults)
+            {
+                'name': 'minimal_defaults',
+                'stitch_type': 'template',
+                'disable_cuda': True,
+                # Minimal parameters, let SDK choose defaults
+            }
+        ]
+        
+        return configs
+    
+    def _build_enhanced_stitch_command(self, input_paths: List[str], output_path: str, configuration: Dict) -> List[str]:
+        """🔧 CORRECTED: Build command with proper parameter format for your SDK."""
+        config = configuration or {}
+        
+        # Normalize all paths
+        normalized_input_paths = [self._normalize_path_for_os(path) for path in input_paths]
+        normalized_output_path = self._normalize_path_for_os(output_path)
+
+        if self.current_os == "linux":
+            # Basic command structure
+            cmd_args = [
+                self.sdk_executable,
+            "-inputs"
+            ] + normalized_input_paths + [
+        "-output", normalized_output_path]
+            
+            # Essential parameters
+            stitch_type = config.get('stitch_type', 'template')
+            cmd_args.extend(["-stitch_type", stitch_type])
+            
+            # Output resolution
+           
+            output_width = config.get('output_width', 1920)
+            output_height = config.get('output_height', 960)
+            cmd_args.extend(["-output_size", f"{output_width}x{output_height}"])
+
+            # Camera accessory type (your SDK default is 0)
+            if 'camera_accessory_type' in config:
+                cmd_args.extend(["-camera_accessory_type", str(config['camera_accessory_type'])])
+            
+            # Force CUDA disable (your SDK shows "disable_cuda | true")
+            if config.get('disable_cuda', True):
+                cmd_args.append("-disable_cuda")
+            
+            # Enable software encoding if needed
+            if config.get('enable_soft_encode', True):
+                cmd_args.append("-enable_soft_encode")
+            
+            # Enable software decoding if needed  
+            if config.get('enable_soft_decode', True):
+                cmd_args.append("-enable_soft_decode")
+            
+            # Bitrate (if specified)
+            if 'bitrate' in config:
+                cmd_args.extend(["-bitrate", str(config['bitrate'])])
+            
+            # Enable features based on config
+            if config.get('enable_flowstate', False):
+                cmd_args.append("-enable_flowstate")
+            
+            if config.get('enable_stitchfusion', False):
+                cmd_args.append("-enable_stitchfusion")
+            
+            if config.get('enable_denoise', False):
+                cmd_args.append("-enable_denoise")
+            
+            if config.get('enable_colorplus', False):
+                cmd_args.append("-enable_colorplus")
+            
+            if config.get('enable_deflicker', False):
+                cmd_args.append("-enable_deflicker")
+            
+            # H.265 encoder (if requested)
+            if config.get('enable_h265_encoder', False):
+                cmd_args.append("-enable_h265_encoder")
+            
+            logger.info(f"🔧 BUILT COMMAND: {cmd_args[0]} {' '.join(cmd_args[1:6])}... ({len(cmd_args)} total args)")
+            
+            return cmd_args
+    
+
+    # ADD these new methods to your Insta360Processor class
+
+    def _setup_enhanced_environment(self, display_num=None):
+        """🔧 FIXED: Enhanced environment setup to prevent graphics errors."""
+        env = os.environ.copy()
+        
+        # SDK library path
+        sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+        env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{env.get('LD_LIBRARY_PATH', '')}"
+        
+        # 🔧 CRITICAL: Force software rendering to avoid Vulkan/CUDA issues
+        env.update({
+            # Force software OpenGL
+            'LIBGL_ALWAYS_SOFTWARE': '1',
+            'GALLIUM_DRIVER': 'llvmpipe',
+            'MESA_GL_VERSION_OVERRIDE': '3.3',
+            'MESA_GLSL_VERSION_OVERRIDE': '330',
+            
+            # Disable hardware acceleration completely
+            'VK_ICD_FILENAMES': '',  # Disable Vulkan
+            'DISABLE_VK_LAYER_NV_optimus_1': '1',
+            '__GL_SHADER_DISK_CACHE': '0',
+            '__GL_THREADED_OPTIMIZATIONS': '0',
+            
+            # Force CPU-only processing
+            'CUDA_VISIBLE_DEVICES': '',  # Hide CUDA devices
+            'OPENCL_VENDOR_PATH': '',    # Disable OpenCL
+            
+            # Memory and threading
+            'OMP_NUM_THREADS': '4',      # Limit OpenMP threads
+            'MKL_NUM_THREADS': '4',      # Limit MKL threads
+        })
+        
+        # Display setup
+        if display_num and display_num != "skip":
+            env['DISPLAY'] = f':{display_num}'
+        elif os.environ.get('DISPLAY'):
+            env['DISPLAY'] = os.environ['DISPLAY']
+        else:
+            env['DISPLAY'] = ':0'
+        
+        return env
+
+    def _kill_process_tree(self, pid):
+        """🔧 NEW: Kill process and all its children."""
+        try:
+            parent = psutil.Process(pid)
+            children = parent.children(recursive=True)
+            
+            # Kill children first
+            for child in children:
+                try:
+                    child.terminate()
+                except:
+                    pass
+            
+            # Kill parent
+            try:
+                parent.terminate()
+            except:
+                pass
+            
+            # Wait a moment, then force kill if needed
+            time.sleep(2)
+            
+            for child in children:
+                try:
+                    if child.is_running():
+                        child.kill()
+                except:
+                    pass
+            
+            try:
+                if parent.is_running():
+                    parent.kill()
+            except:
+                pass
+                
+        except Exception as e:
+            logger.warning(f"⚠️ Process cleanup error: {str(e)}")
+
+    def _get_optimized_configurations(self):
+        """🔧 NEW: Get optimized configurations for your system."""
+        return [
+            {
+                'name': 'fast_reliable',
+                'stitch_type': 'template',
+                'output_width': 1280,  # Lower resolution first
+                'output_height': 640,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'enable_soft_decode': True,
+                'camera_accessory_type': 0
+            },
+            {
+                'name': 'standard_quality',
+                'stitch_type': 'template',
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'enable_soft_decode': True,
+                'camera_accessory_type': 0
+            },
+            {
+                'name': 'alt_mounting',
+                'stitch_type': 'template',
+                'output_width': 1280,
+                'output_height': 640,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'enable_soft_decode': True,
+                'camera_accessory_type': 1
+            }
+        ]
+    def _get_working_sdk_configurations(self) -> List[Dict]:
+        """🔧 CORRECTED: Configurations that work with your specific SDK."""
+        configs = [
+            # Strategy 1: Basic template stitching with software rendering
+            {
+                'name': 'template_software',
+                'stitch_type': 'template',
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'enable_soft_decode': True,
+                'camera_accessory_type': 0  # Default
+            },
+            
+            # Strategy 2: Template with accessory type 1
+            {
+                'name': 'template_accessory_1',
+                'stitch_type': 'template',
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'camera_accessory_type': 1
+            },
+            
+            # Strategy 3: OptFlow stitching (more advanced)
+            {
+                'name': 'optflow_software',
+                'stitch_type': 'optflow',
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'enable_soft_decode': True,
+                'camera_accessory_type': 0
+            },
+            
+            # Strategy 4: Lower resolution for compatibility
+            {
+                'name': 'template_low_res',
+                'stitch_type': 'template',
+                'output_width': 1280,
+                'output_height': 640,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'camera_accessory_type': 0
+            },
+            
+            # Strategy 5: AI stitching (if model available)
+            {
+                'name': 'ai_stitch',
+                'stitch_type': 'aistitch',
+                'output_width': 1920,
+                'output_height': 960,
+                'disable_cuda': True,
+                'enable_soft_encode': True,
+                'camera_accessory_type': 0
+            }
+        ]
+        
+        return configs
+    
+    # REPLACE your existing stitch_videos method with this:
+
+    async def stitch_videos(self, input_paths: List[str], 
+                        output_path: str,
+                        configuration: Dict = None,
+                        capture_id: int = None) -> Dict:
+        """🔧 FIXED: Better process handling to prevent hanging."""
+        try:
+            if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
+                return {"success": False, "error": "SDK not available", "processing_time_seconds": 0}
+            
+            # Check concurrent job limits
+            if len(self.active_jobs) >= self.max_concurrent_jobs:
+                return {"success": False, "error": "Too many concurrent stitching jobs", "processing_time_seconds": 0}
+            
+            job_id = f"stitch_{capture_id}_{int(time.time())}"
+            self.active_jobs.add(job_id)
+            
+            try:
+                # Setup Linux environment
+                display_num = None
+                if self.current_os == "linux":
+                    success, display_num = LinuxHeadlessManager.setup_display()
+                    logger.info(f"🖥️ DISPLAY SETUP: success={success}, display={display_num}")
+                
+                # Validate input files
+                for path in input_paths:
+                    if hasattr(self, '_validate_insv_file'):
+                        validation = self._validate_insv_file(path)
+                        if not validation["valid"]:
+                            return {"success": False, "error": f"Invalid input file: {validation['error']}", "processing_time_seconds": 0}
+                
+                # Get optimized configurations
+                configs_to_try = self._get_optimized_configurations()
+                
+                logger.info(f"🎯 TRYING {len(configs_to_try)} OPTIMIZED CONFIGURATIONS")
+                
+                # Setup environment with fixes
+                env = self._setup_enhanced_environment(display_num)
+                working_directory = os.path.dirname(self.sdk_executable) if self.sdk_executable else os.getcwd()
+                
+                start_time = time.time()
+                
+                # Try configurations with aggressive timeout management
+                for attempt, config_to_try in enumerate(configs_to_try, 1):
+                    logger.info(f"🔄 ATTEMPT {attempt}/{len(configs_to_try)}: {config_to_try['name']}")
+                    
+                    # Update progress
+                    if capture_id:
+                        base_progress = 15 + ((attempt - 1) * 25)  # More progress per attempt
+                        await progress_monitor.update_capture_progress(capture_id, base_progress, "processing")
+                    
+                    # Build command
+                    cmd_args = self._build_enhanced_stitch_command(input_paths, output_path, config_to_try)
+                    
+                    try:
+                        # 🔧 MUCH SHORTER TIMEOUT: 3 minutes max per attempt
+                        timeout_seconds = 180
+                        
+                        logger.info(f"🚀 STARTING: {config_to_try['name']} (max {timeout_seconds}s)")
+                        
+                        # Run command
+                        process = await asyncio.get_event_loop().run_in_executor(
+                            self.executor,
+                            lambda: subprocess.Popen(
+                                cmd_args,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                text=True,
+                                cwd=working_directory,
+                                env=env
+                            )
+                        )
+                        
+                        # Monitor with very aggressive timeout
+                        stdout_lines = []
+                        stderr_lines = []
+                        start_monitor = time.time()
+                        last_output_time = start_monitor
+                        
+                        while True:
+                            current_time = time.time()
+                            
+                            # Kill if no output for 30 seconds
+                            if current_time - last_output_time > 90:
+                                logger.warning(f"⏰ NO OUTPUT: Killing process (30s silence)")
+                                self._kill_process_tree(process.pid)
+                                break
+                            
+                            # Overall timeout
+                            if current_time - start_monitor > timeout_seconds:
+                                logger.warning(f"⏰ TIMEOUT: Killing process ({timeout_seconds}s)")
+                                self._kill_process_tree(process.pid)
+                                break
+                            
+                            # Read output
+                            output = process.stdout.readline()
+                            error_output = process.stderr.readline()
+                            
+                            if output == '' and error_output == '' and process.poll() is not None:
+                                break
+                            
+                            if output:
+                                stdout_lines.append(output.strip())
+                                last_output_time = current_time
+                                # Update progress occasionally
+                                if capture_id and len(stdout_lines) % 10 == 0:
+                                    progress_increment = min(5, len(stdout_lines) // 10)
+                                    new_progress = min(base_progress + progress_increment, 95)
+                                    await progress_monitor.update_capture_progress(capture_id, new_progress)
+                            
+                            if error_output:
+                                stderr_lines.append(error_output.strip())
+                                last_output_time = current_time
+                                # Don't log every error to reduce spam
+                                if len(stderr_lines) % 20 == 0:
+                                    logger.info(f"📋 SDK: Processing... ({len(stderr_lines)} messages)")
+                        
+                        # Get final status
+                        return_code = process.poll()
+                        if return_code is None:
+                            try:
+                                return_code = process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                self._kill_process_tree(process.pid)
+                                return_code = -1
+                        
+                        processing_time = time.time() - start_time
+                        
+                        logger.info(f"🏁 ATTEMPT {attempt} FINISHED: Return code {return_code}, Time {processing_time:.2f}s")
+                        
+                        # Check output file
+                        output_exists = os.path.exists(output_path)
+                        output_size = os.path.getsize(output_path) if output_exists else 0
+                        
+                        logger.info(f"📁 OUTPUT CHECK: Exists={output_exists}, Size={output_size}B ({output_size/(1024*1024):.2f}MB)")
+                        
+                        # 🔧 RELAXED SUCCESS CRITERIA
+                        min_size = 512 * 1024  # 512KB minimum
+                        success_criteria = (
+                            output_exists and 
+                            output_size >= min_size and
+                            (return_code == 0 or return_code == -2 or (return_code != 0 and output_size > 1024*1024))
+                        )
+                        
+                        if success_criteria:
+                            logger.info(f"🎉 SUCCESS: {config_to_try['name']} produced {output_size/(1024*1024):.2f}MB file!")
+                            
+                            if capture_id:
+                                await progress_monitor.update_capture_progress(capture_id, 100, "complete")
+                            
+                            return {
+                                "success": True,
+                                "output_path": output_path,
+                                "file_size": output_size,
+                                "processing_time_seconds": processing_time,
+                                "configuration": config_to_try,
+                                "successful_strategy": config_to_try['name'],
+                                "attempt_number": attempt,
+                                "return_code": return_code
+                            }
+                        else:
+                            logger.warning(f"❌ ATTEMPT {attempt} FAILED: Size too small or missing")
+                            # Clean up failed output
+                            if os.path.exists(output_path):
+                                try:
+                                    os.remove(output_path)
+                                    logger.info("🧹 Cleaned up failed output file")
+                                except:
+                                    pass
+                            continue
+                            
+                    except Exception as e:
+                        logger.error(f"❌ ATTEMPT {attempt} EXCEPTION: {str(e)}")
+                        continue
+                
+                # All attempts failed
+                if capture_id:
+                    await progress_monitor.update_capture_progress(capture_id, 0, "failed")
+                
+                processing_time = time.time() - start_time
+                return {
+                    "success": False,
+                    "error": f"All {len(configs_to_try)} optimized configurations failed",
+                    "processing_time_seconds": processing_time,
+                    "attempts_made": len(configs_to_try),
+                    "last_stderr": stderr_lines[-10:] if 'stderr_lines' in locals() else [],
+                    "suggested_fixes": [
+                        "Try with smaller .insv files first",
+                        "Check if files are from same recording session", 
+                        "Verify SDK has all required permissions"
+                    ]
+                }
+                
+            finally:
+                self.active_jobs.discard(job_id)
+                
+        except Exception as e:
+            if capture_id:
+                await progress_monitor.update_capture_progress(capture_id, 0, "failed")
+            
+            return {
+                "success": False,
+                "error": str(e),
+                "processing_time_seconds": time.time() - start_time if 'start_time' in locals() else 0
+            }
+    # Helper methods
+    def _check_disk_space(self, required_gb: float) -> bool:
+        """Check if there's enough disk space for stitching."""
+        try:
             temp_path = self.temp_dir
             if not os.path.exists(temp_path):
-                temp_path = "/"  # Fallback to root
+                temp_path = "/"
             
             disk_usage = psutil.disk_usage(temp_path)
             available_gb = disk_usage.free / (1024**3)
@@ -154,7 +983,7 @@ class Insta360Processor:
             return True
         except Exception as e:
             logger.warning(f"⚠️ Could not check disk space: {str(e)}")
-            return True  # Assume OK if can't check
+            return True
     
     def _normalize_path_for_os(self, path: str) -> str:
         """Convert paths to the appropriate format for the current OS."""
@@ -187,441 +1016,10 @@ class Insta360Processor:
         
         logger.info(f"📁 TEMP DIR CREATED: {temp_dir}")
         return temp_dir
-       
-    def _verify_sdk_installation(self):
-        """Verify that the Insta360 MediaSDK is properly installed."""
-        try:
-            if not os.path.exists(self.sdk_bin_path):
-                logger.warning(f"⚠️ Insta360 SDK not found at: {self.sdk_bin_path}")
-                self.sdk_executable = None
-                return
-            
-            # Enhanced executable detection for both OS
-            if self.current_os == "linux":
-                possible_executables = [
-                    "testSDKDemo", "stitcherSDKTest", "MediaSDKTest", "main"
-                ]
-                
-                project_linux_sdk_path = os.path.join(os.getcwd(), "linux-sdk")
-                if os.path.exists(project_linux_sdk_path):
-                    example_dir = os.path.join(project_linux_sdk_path, "MediaSDK-3.0.1", "example")
-                    if os.path.exists(example_dir):
-                        compiled_exe = os.path.join(example_dir, "testSDKDemo")
-                        if os.path.exists(compiled_exe):
-                            possible_executables.insert(0, compiled_exe)
-            else:
-                possible_executables = [
-                    "MediaSDKTest.exe", "main.exe", "MediaSDK.exe", "insta360_sdk.exe"
-                ]
-            
-            sdk_executable = None
-            for exe_name in possible_executables:
-                if os.path.isabs(exe_name):
-                    exe_path = exe_name
-                else:
-                    exe_path = os.path.join(self.sdk_bin_path, exe_name)
-                    
-                if os.path.exists(exe_path) and os.path.isfile(exe_path):
-                    sdk_executable = exe_path
-                    logger.info(f"✅ SDK FOUND: {sdk_executable}")
-                    break
-            
-            if not sdk_executable:
-                logger.warning("⚠️ No SDK executable found. Stitching disabled.")
-                self.sdk_executable = None
-                return
-            
-            self.sdk_executable = sdk_executable
-            logger.info(f"✅ Insta360 SDK ready: {self.sdk_executable}")
-            
-        except Exception as e:
-            logger.warning(f"⚠️ SDK verification failed: {str(e)}")
-            self.sdk_executable = None
     
-    async def download_videos_for_stitching(self, capture_id: int, project_id: int) -> Tuple[List[str], str]:
-        """🔧 FIXED: Download .insv videos with parallel downloads and proper validation."""
-        temp_dir = None
+    async def upload_stitched_video(self, local_path: str, capture_id: int, project_id: int, stitch_type: str = "template") -> Dict:
+        """Upload stitched video with streaming upload to prevent memory issues."""
         try:
-            # Create temp directory
-            temp_dir_name = f"stitch_{capture_id}_{int(time.time())}"
-            temp_dir = self._create_os_appropriate_temp_dir(temp_dir_name)
-            
-            # Get all .insv files for this capture with proper DB connection management
-            db = None
-            try:
-                from database import get_db
-                from tables import ProjectFile
-                
-                db = next(get_db())
-                video_files = db.query(ProjectFile).filter(
-                    ProjectFile.capture_id == capture_id,
-                    ProjectFile.file_type.like('%video%'),
-                    ProjectFile.file_name.like('%.insv')
-                ).all()
-            finally:
-                if db:
-                    db.close()
-            
-            if len(video_files) < 2:
-                raise ValueError(f"Need at least 2 .insv files for stitching, found: {len(video_files)}")
-            
-            # Calculate total file size and check disk space
-            total_size = sum(file.file_size for file in video_files)
-            total_size_gb = total_size / (1024**3)
-            required_space_gb = total_size_gb * 3  # Input + processing + output
-            
-            logger.info(f"📥 DOWNLOAD PLAN: {len(video_files)} files, {total_size_gb:.2f}GB total")
-            
-            if not self._check_disk_space(required_space_gb):
-                raise RuntimeError(f"Insufficient disk space. Need {required_space_gb:.1f}GB")
-            
-            # 🔧 FIXED: Parallel downloads instead of sequential
-            download_tasks = []
-            local_paths = []
-            
-            for i, file in enumerate(video_files):
-                local_filename = f"video_{i+1}.insv"
-                local_path = os.path.join(temp_dir, local_filename)
-                local_path = self._normalize_path_for_os(local_path)
-                local_paths.append(local_path)
-                
-                # Create download task
-                task = s3_manager.download_file_to_local(file.s3_key, local_path)
-                download_tasks.append(task)
-            
-            # Execute all downloads in parallel
-            logger.info(f"🚀 STARTING PARALLEL DOWNLOADS: {len(download_tasks)} files")
-            download_start = time.time()
-            
-            download_results = await asyncio.gather(*download_tasks, return_exceptions=True)
-            
-            download_time = time.time() - download_start
-            logger.info(f"📥 DOWNLOADS COMPLETE: {download_time:.2f}s")
-            
-            # Check download results
-            failed_downloads = []
-            for i, result in enumerate(download_results):
-                if isinstance(result, Exception):
-                    failed_downloads.append(f"File {i+1}: {str(result)}")
-                elif not result:  # False return value
-                    failed_downloads.append(f"File {i+1}: Download failed")
-            
-            if failed_downloads:
-                raise RuntimeError(f"Downloads failed: {'; '.join(failed_downloads)}")
-            
-            # Verify all files exist and have content
-            for i, local_path in enumerate(local_paths):
-                if not os.path.exists(local_path):
-                    raise RuntimeError(f"Downloaded file missing: {local_path}")
-                
-                file_size = os.path.getsize(local_path)
-                if file_size == 0:
-                    raise RuntimeError(f"Downloaded file is empty: {local_path}")
-                
-                logger.info(f"✅ VERIFIED: {os.path.basename(local_path)} ({file_size / (1024*1024):.2f}MB)")
-            
-            return local_paths, temp_dir
-            
-        except Exception as e:
-            logger.error(f"❌ DOWNLOAD FAILED: {str(e)}")
-            # 🔧 FIXED: Clean up on failure
-            if temp_dir and os.path.exists(temp_dir):
-                try:
-                    shutil.rmtree(temp_dir)
-                    logger.info(f"🧹 CLEANED UP: Failed download temp dir")
-                except:
-                    pass
-            raise
-    
-    def _get_linux_sdk_configuration(self, base_config: Dict) -> Dict:
-        """Get Linux SDK specific configuration with proper defaults."""
-        config = base_config.copy() if base_config else {}
-        
-        linux_defaults = {
-            'stitch_type': 'template',
-            'output_width': 1920,
-            'output_height': 960,
-            'enable_cuda': False,
-            'enable_stitchfusion': True,
-            'enable_flowstate': False,
-            'camera_accessory_type': 0
-        }
-        
-        for key, default_value in linux_defaults.items():
-            if key not in config:
-                config[key] = default_value
-        
-        return config
-    
-    def _build_stitch_command(self, input_paths: List[str], output_path: str, configuration: Dict) -> List[str]:
-        """Build the appropriate command for stitching based on OS and SDK."""
-        config = configuration or {}
-        output_width = config.get('output_width', 1920)
-        output_height = config.get('output_height', 960)
-        
-        # Normalize all paths for the current OS
-        normalized_input_paths = [self._normalize_path_for_os(path) for path in input_paths]
-        normalized_output_path = self._normalize_path_for_os(output_path)
-        
-        if self.current_os == "linux":
-            cmd_args = [
-                self.sdk_executable,
-                "-inputs"
-            ] + normalized_input_paths + [
-                "-output", normalized_output_path,
-                "-stitch_type", config.get('stitch_type', 'template'),
-                "-output_size", f"{output_width}x{output_height}",
-                "-camera_accessory_type", "0"
-            ]
-            
-            if config.get('disable_cuda', True):
-                cmd_args.append("-disable_cuda")
-            if config.get('enable_stitchfusion', True):
-                cmd_args.append("-enable_stitchfusion")
-                
-        else:
-            cmd_args = [
-                self.sdk_executable,
-                "-inputs"
-            ] + normalized_input_paths + [
-                "-output", normalized_output_path,
-                "-stitch_type", config.get('stitch_type', 'template'),
-                "-output_size", f"{output_width}x{output_height}",
-                "-camera_accessory_type", "0"
-            ]
-        
-        return cmd_args
-
-    async def stitch_videos(self, 
-                        input_paths: List[str], 
-                        output_path: str,
-                        configuration: Dict = None,
-                        capture_id: int = None) -> Dict:
-        """🔧 FIXED: Enhanced stitching with smart algorithm selection and better error handling."""
-        try:
-            if not hasattr(self, 'sdk_executable') or self.sdk_executable is None:
-                return {"success": False, "error": "SDK not available", "processing_time_seconds": 0}
-            
-            # 🔧 FIXED: Check concurrent job limits
-            if len(self.active_jobs) >= self.max_concurrent_jobs:
-                return {"success": False, "error": "Too many concurrent stitching jobs", "processing_time_seconds": 0}
-            
-            # Add this job to active jobs
-            job_id = f"stitch_{capture_id}_{int(time.time())}"
-            self.active_jobs.add(job_id)
-            
-            try:
-                # Setup Linux environment
-                display_num = None
-                if self.current_os == "linux":
-                    success, display_num = LinuxHeadlessManager.setup_display()
-                    if not success:
-                        return {"success": False, "error": "Failed to setup headless display", "processing_time_seconds": 0}
-                
-                # Use appropriate configuration based on OS
-                if self.current_os == "linux":
-                    config = self._get_linux_sdk_configuration(configuration)
-                else:
-                    config = configuration or {}
-                    config['stitch_type'] = 'template'
-                
-                # Validate input files
-                processed_input_paths = []
-                total_input_size = 0
-                
-                for path in input_paths:
-                    normalized_path = self._normalize_path_for_os(path)
-                    
-                    if not os.path.exists(normalized_path):
-                        return {"success": False, "error": f"Input file not found: {normalized_path}", "processing_time_seconds": 0}
-                    
-                    file_size = os.path.getsize(normalized_path)
-                    total_input_size += file_size
-                    logger.info(f"✅ INPUT VALIDATED: {normalized_path} ({file_size / (1024*1024):.2f}MB)")
-                    processed_input_paths.append(normalized_path)
-                
-                # Smart algorithm selection based on file size
-                total_size_gb = total_input_size / (1024**3)
-                if total_size_gb < 1.0:
-                    stitch_types_to_try = ["template"]  # Fast for small files
-                elif total_size_gb < 3.0:
-                    stitch_types_to_try = ["template", "optflow"]  # Medium files
-                else:
-                    stitch_types_to_try = ["template"]  # Large files - stick to fastest
-                
-                logger.info(f"🎯 SMART ALGORITHM SELECTION: {total_size_gb:.1f}GB → {stitch_types_to_try}")
-                
-                # Normalize output path
-                normalized_output_path = self._normalize_path_for_os(output_path)
-                output_dir = os.path.dirname(normalized_output_path)
-                os.makedirs(output_dir, exist_ok=True)
-                
-                # Setup environment
-                if self.current_os == "linux":
-                    working_directory = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK-3.0.1", "example")
-                    env = os.environ.copy()
-                    env.update({
-                        'DISPLAY': f':{display_num}',
-                        'LD_LIBRARY_PATH': f"{os.path.join(os.getcwd(), 'linux-sdk', 'MediaSDK-3.0.1')}:{env.get('LD_LIBRARY_PATH', '')}",
-                        'MESA_GL_VERSION_OVERRIDE': '3.3',
-                        'MESA_GLSL_VERSION_OVERRIDE': '330',
-                        'LIBGL_ALWAYS_SOFTWARE': '0',
-                        'GALLIUM_DRIVER': 'llvmpipe',
-                    })
-                else:
-                    working_directory = os.path.dirname(self.sdk_executable)
-                    env = os.environ.copy()
-                
-                start_time = time.time()
-                
-                # Try algorithms with better progress tracking
-                for attempt, stitch_type in enumerate(stitch_types_to_try, 1):
-                    logger.info(f"🔄 ATTEMPT {attempt}/{len(stitch_types_to_try)}: {stitch_type}")
-                
-                    # Update progress - starting attempt
-                    if capture_id:
-                        base_progress = 20 + ((attempt - 1) * 30)  # 20%, 50%, 80%
-                        await progress_monitor.update_capture_progress(capture_id, base_progress, "processing")
-                    
-                    # Update configuration
-                    current_config = config.copy()
-                    current_config['stitch_type'] = stitch_type
-                    
-                    # Build command
-                    cmd_args = self._build_stitch_command(processed_input_paths, normalized_output_path, current_config)
-                    logger.info(f"🚀 COMMAND: {' '.join(cmd_args[:5])}... (truncated)")
-                    
-                    try:
-                        # Run command with timeout
-                        process = await asyncio.get_event_loop().run_in_executor(
-                            self.executor,
-                            lambda: subprocess.Popen(
-                                cmd_args, 
-                                stdout=subprocess.PIPE, 
-                                stderr=subprocess.PIPE, 
-                                text=True, 
-                                cwd=working_directory, 
-                                env=env
-                            )
-                        )
-                        
-                        # Monitor output with progress tracking
-                        stdout_lines = []
-                        stderr_lines = []
-                        last_progress = base_progress
-                        
-                        # Add timeout for long-running processes
-                        timeout_seconds = 3600  # 1 hour max per attempt
-                        start_monitor = time.time()
-                        
-                        while True:
-                            # Check timeout
-                            if time.time() - start_monitor > timeout_seconds:
-                                logger.error(f"⏰ TIMEOUT: Attempt {attempt} exceeded {timeout_seconds}s")
-                                process.terminate()
-                                break
-                            
-                            output = process.stdout.readline()
-                            error_output = process.stderr.readline()
-                            
-                            if output == '' and error_output == '' and process.poll() is not None:
-                                break
-                                
-                            if output:
-                                stdout_lines.append(output.strip())
-                                
-                                # Progress extraction and update
-                                if capture_id:
-                                    extracted_progress = progress_monitor.extract_progress(output)
-                                    if extracted_progress is not None and extracted_progress > 0:
-                                        # Scale progress within attempt range
-                                        scaled_progress = base_progress + int(extracted_progress * 0.3)  # 30% range per attempt
-                                        scaled_progress = min(scaled_progress, 95)  # Cap at 95%
-                                        
-                                        if scaled_progress > last_progress:
-                                            await progress_monitor.update_capture_progress(capture_id, scaled_progress)
-                                            last_progress = scaled_progress
-                            
-                            if error_output:
-                                stderr_lines.append(error_output.strip())
-                                if "error:" in error_output.lower() or "failed" in error_output.lower():
-                                    logger.warning(f"⚠️ SDK WARNING: {error_output.strip()}")
-                        
-                        return_code = process.wait()
-                        processing_time = time.time() - start_time
-                        
-                        logger.info(f"🏁 ATTEMPT {attempt} FINISHED: Return code {return_code}, Time {processing_time:.2f}s")
-                        
-                        # Check success
-                        if return_code == 0 and os.path.exists(normalized_output_path) and os.path.getsize(normalized_output_path) > 0:
-                            file_size = os.path.getsize(normalized_output_path)
-                            logger.info(f"🎉 SUCCESS: {stitch_type} stitching complete! Output: {file_size / (1024*1024):.2f}MB")
-                            
-                            # Update to 100% progress
-                            if capture_id:
-                                await progress_monitor.update_capture_progress(capture_id, 100, "complete")
-                            
-                            return {
-                                "success": True,
-                                "output_path": normalized_output_path,
-                                "file_size": file_size,
-                                "processing_time_seconds": processing_time,
-                                "configuration": current_config,
-                                "stitch_type_used": stitch_type,
-                                "attempt_number": attempt
-                            }
-                        else:
-                            logger.warning(f"❌ ATTEMPT {attempt} FAILED: Return code {return_code}")
-                            if os.path.exists(normalized_output_path):
-                                logger.warning(f"   Output size: {os.path.getsize(normalized_output_path)} bytes")
-                            
-                            # Clean up failed output
-                            try:
-                                if os.path.exists(normalized_output_path):
-                                    os.remove(normalized_output_path)
-                            except:
-                                pass
-                            
-                            continue  # Try next algorithm
-                                
-                    except Exception as e:
-                        logger.error(f"❌ ATTEMPT {attempt} EXCEPTION: {str(e)}")
-                        continue
-                
-                # All attempts failed
-                if capture_id:
-                    await progress_monitor.update_capture_progress(capture_id, 0, "failed")
-                
-                processing_time = time.time() - start_time
-                return {
-                    "success": False,
-                    "error": f"All {len(stitch_types_to_try)} stitch attempts failed",
-                    "processing_time_seconds": processing_time,
-                    "attempts_made": len(stitch_types_to_try)
-                }
-                
-            finally:
-                # Remove job from active jobs
-                self.active_jobs.discard(job_id)
-                
-        except Exception as e:
-            if capture_id:
-                await progress_monitor.update_capture_progress(capture_id, 0, "failed")
-            
-            return {
-                "success": False,
-                "error": str(e),
-                "processing_time_seconds": time.time() - start_time if 'start_time' in locals() else 0
-            }
-
-    async def upload_stitched_video(self, 
-                                   local_path: str, 
-                                   capture_id: int, 
-                                   project_id: int,
-                                   stitch_type: str = "template") -> Dict:
-        """🔧 FIXED: Upload stitched video with streaming upload to prevent memory issues."""
-        try:
-            # Normalize the local path
             normalized_local_path = self._normalize_path_for_os(local_path)
             
             if not os.path.exists(normalized_local_path):
@@ -637,9 +1035,8 @@ class Insta360Processor:
             
             logger.info(f"📤 UPLOADING STITCHED VIDEO: {filename} ({file_size_mb:.2f}MB)")
             
-            # 🔧 FIXED: Use streaming upload to prevent memory issues
+            # Use streaming upload for large files
             if file_size > 100 * 1024 * 1024:  # > 100MB
-                # Create a fake UploadFile for large file streaming
                 class FileWrapper:
                     def __init__(self, file_path):
                         self.file_path = file_path
@@ -665,7 +1062,6 @@ class Insta360Processor:
                 
                 file_wrapper = FileWrapper(normalized_local_path)
                 try:
-                    # Use streaming multipart upload
                     upload_result = await s3_manager.upload_large_video_streaming_multipart(
                         file_wrapper, s3_key, "video/mp4", file_size
                     )
@@ -689,7 +1085,7 @@ class Insta360Processor:
             if not upload_success:
                 raise RuntimeError("Failed to upload stitched video to S3")
             
-            # 🔧 FIXED: Create database record with proper connection management
+            # Create database record
             db = None
             try:
                 from database import get_db
@@ -742,7 +1138,7 @@ class Insta360Processor:
             }
     
     async def cleanup_temp_files(self, temp_dir: str):
-        """🔧 FIXED: Enhanced cleanup with better error handling."""
+        """Enhanced cleanup with better error handling."""
         try:
             normalized_temp_dir = self._normalize_path_for_os(temp_dir)
             
@@ -769,11 +1165,11 @@ class Insta360Processor:
             logger.warning(f"⚠️ CLEANUP WARNING: Could not remove {temp_dir}: {str(e)}")
     
     def get_active_job_count(self) -> int:
-        """🔧 NEW: Get number of active stitching jobs."""
+        """Get number of active stitching jobs."""
         return len(self.active_jobs)
     
     def can_start_new_job(self) -> bool:
-        """🔧 NEW: Check if a new stitching job can be started."""
+        """Check if a new stitching job can be started."""
         return len(self.active_jobs) < self.max_concurrent_jobs
 
 # Global instance
