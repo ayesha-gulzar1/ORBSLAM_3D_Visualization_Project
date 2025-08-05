@@ -708,8 +708,9 @@ class Insta360Processor:
                         
                         # LONGER timeouts
                         total_input_size_gb = sum(os.path.getsize(path) for path in input_paths) / (1024**3)
-                        timeout_seconds = 600 + int(total_input_size_gb * 120)  # 10 min + 2 min per GB
+                        timeout_seconds = min(18000, 600 + int(total_input_size_gb * 120))  # Max 5 hours
                         silence_timeout = 300  # 5 minutes silence tolerance
+
                         
                         last_progress_value = 0
                         check_counter = 0
