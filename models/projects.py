@@ -37,7 +37,6 @@ class CaptureBase(BaseModel):
 class CaptureCreate(CaptureBase):
     pass
 
-
 class CaptureResponse(BaseModel):
     id: int
     project_id: int
@@ -114,7 +113,6 @@ class FileResponse(BaseModel):
     class Config:
         from_attributes = True
 
-
 # Directory Models (keeping for S3 structure)
 class DirectoryResponse(BaseModel):
     name: str = Field(..., description="Name of the directory")
@@ -125,17 +123,18 @@ class DirectoryResponse(BaseModel):
     class Config:
         from_attributes = True
 
-
-# Enhanced File Upload Response (backwards compatible with new large video fields)
+# 🔧 FIXED: Enhanced File Upload Response - Updated field names to match S3 manager output
 class FileUploadResponse(BaseModel):
     original_filename: str = Field(..., description="Original filename of the uploaded file")
     content_type: str = Field(..., description="MIME type of the file")
     size: int = Field(..., description="File size in bytes")
     s3_key: str = Field(..., description="S3 key/path where file is stored")
     s3_url: str = Field(..., description="Pre-signed URL to access the file")
-    upload_time_seconds: float = Field(..., description="Total upload time in seconds")
-    s3_upload_time_seconds: float = Field(..., description="Time spent uploading to S3 in seconds")
-    upload_speed_mbps: float = Field(..., description="Upload speed in MB/s")
+    
+    
+    # 🔧 FIXED: Changed field names to match what S3 manager returns
+    upload_time_seconds: float = Field(..., description="Total upload time in seconds")  # Was s3_upload_time_seconds
+    average_speed_mbps: float = Field(..., description="Upload speed in MB/s")  # Was upload_speed_mbps
     
     # New optional fields for large video handling (backwards compatible)
     upload_method: Optional[str] = Field(None, description="Upload method used (standard, large_video_multipart)")
@@ -143,12 +142,22 @@ class FileUploadResponse(BaseModel):
     parts_count: Optional[int] = Field(None, description="Number of parts used in multipart upload (for large videos)")
     chunk_size_mb: Optional[float] = Field(None, description="Chunk size used in MB (for multipart uploads)")
     
+    # Additional timing fields (optional for backward compatibility)
+    completion_time_seconds: Optional[float] = Field(None, description="Time spent completing multipart upload")
+    total_time_seconds: Optional[float] = Field(None, description="Total processing time including completion")
+    
     # 🔧 NEW: Stitching-related fields
     video_count_after_upload: Optional[int] = Field(None, description="Number of videos after this upload")
     auto_stitch_triggered: Optional[bool] = Field(None, description="Whether auto-stitching was triggered")
+    
+    # 🔧 NEW: Performance and metadata fields
+    concurrent_parts: Optional[int] = Field(None, description="Number of concurrent parts used")
+    upload_efficiency: Optional[str] = Field(None, description="Upload efficiency rating")
+    file_size_gb: Optional[float] = Field(None, description="File size in GB")
+    total_upload_time_seconds: Optional[float] = Field(None, description="Total upload time including processing")
+    capture_status: Optional[str] = Field(None, description="Capture status after upload")
+    total_processing_time_seconds: Optional[float] = Field(None, description="Total processing time")
+    performance_metrics: Optional[dict] = Field(None, description="Additional performance metrics")
 
     class Config:
         from_attributes = True
-        
-        
-        

@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 from database import get_db
 from tables import Project, FloorPlan, ProjectFile
-from utils.s3_helpers import s3_manager
+from utils.s3_helpers import enhanced_s3_manager as s3_manager  # 🚀 Use enhanced manager
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
 import time
@@ -140,9 +140,9 @@ async def create_floor_plan(
         safe_name = name.replace(' ', '_').replace('/', '_')
         s3_key = f"{project.s3_base_path}/floor-plans/{safe_name}_{timestamp}.{file_extension}"
 
-        # Upload to S3
+        # Upload to S3 using the enhanced method
         logger.info(f"Uploading floor plan to S3: {s3_key}")
-        upload_result = await s3_manager.upload_file_streaming_smart(file, s3_key, file.content_type)
+        upload_result = await s3_manager.upload_file_streaming_smart_enhanced(file, s3_key, file.content_type)
 
         if not upload_result:
             raise HTTPException(status_code=500, detail="Failed to upload floor plan")
@@ -237,7 +237,7 @@ async def update_floor_plan(
             s3_key = f"{project.s3_base_path}/floor-plans/{safe_name}_{timestamp}.{file_extension}"
 
             logger.info(f"Uploading new floor plan to S3: {s3_key}")
-            upload_result = await s3_manager.upload_file_streaming_smart(new_file, s3_key, new_file.content_type)
+            upload_result = await s3_manager.upload_file_streaming_smart_enhanced(new_file, s3_key, new_file.content_type)
 
             if not upload_result:
                 raise HTTPException(status_code=500, detail="Failed to upload new floor plan")
@@ -333,7 +333,7 @@ async def delete_floor_plan(
         # Delete main floor plan file from S3
         if floor_plan.s3_key:
             try:
-                await s3_manager.delete_file_by_s3_key(floor_plan.s3_key)
+                await s3_manager.delete_single_object(floor_plan.s3_key)
                 logger.info(f"Deleted floor plan file from S3: {floor_plan.s3_key}")
             except Exception as s3_error:
                 logger.warning(f"Failed to delete floor plan file from S3: {str(s3_error)}")

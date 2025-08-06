@@ -27,10 +27,15 @@ class Settings(BaseSettings):
     s3_prefix: str = "myprojects/"  # Default prefix for project files
     max_upload_workers: int = 4  # Default number of concurrent upload workers
     
-    # File upload settings - RESTRICTED TO INSTA360 FILES ONLY
-    max_file_size: int = 10_000_000_000  # Change from 5GB to 10GB
-    upload_timeout_minutes: int = 120    # 2 hours timeout
-    chunk_size_mb: int = 100             # 100MB chunks for large files
+    # 🚀 OPTIMIZED: Enhanced file upload settings for large INSV files
+    max_file_size: int = 15_000_000_000  # Increased to 15GB for very large INSV files
+    upload_timeout_minutes: int = 180    # 3 hours timeout for ultra-large files
+    chunk_size_mb: int = 200             # Increased to 200MB chunks for better performance
+    
+    # 🚀 NEW: Advanced upload optimization settings
+    enable_ultra_streaming: bool = True   # Enable ultra-streaming for >5GB files
+    max_concurrent_uploads: int = 3       # Maximum concurrent upload jobs
+    upload_memory_optimization: bool = True  # Enable memory-optimized uploads
     
     # Insta360 camera file extensions - ONLY THESE ARE ALLOWED
     # .insp files are Insta360 photo files (360-degree photos, sometimes called "spherical photos")
@@ -38,7 +43,7 @@ class Settings(BaseSettings):
     insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
     insta360_video_extensions: list[str] = [".insv"]  # Insta360 video files
    
-    # 🔧 ENHANCED: Dynamic SDK path selection based on OS
+    # 🔧 ENHANCED: Dynamic SDK path selection based on OS and installation
     insta360_sdk_path: str = None  # Will be set dynamically based on OS
     insta360_temp_dir: Optional[str] = None  # Custom temp directory for processing
     
@@ -48,28 +53,51 @@ class Settings(BaseSettings):
         self._set_sdk_path()
     
     def _set_sdk_path(self):
-        """Dynamically set SDK path based on operating system."""
+        """Dynamically set SDK path based on operating system and installation."""
         current_os = platform.system().lower()
         
-        if current_os == "windows":
-            self.insta360_sdk_path = "sdk"
-        elif current_os == "linux":
-            # 🔧 LINUX SDK: Enhanced path detection for Linux
-            # Check for system installation first
-            if os.path.exists("/usr/local/bin/stitcherSDKTest"):
-                self.insta360_sdk_path = "/usr/local/bin"
-            elif os.path.exists("/usr/bin/stitcherSDKTest"):
-                self.insta360_sdk_path = "/usr/bin"
+        if current_os == "linux":
+            # 🔧 LINUX SDK: Enhanced path detection for system-installed MediaSDK
+            
+            # Priority 1: Check for system-installed MediaSDK executables
+            system_executables = [
+                "/usr/bin/MediaSDKTest",
+                "/usr/local/bin/MediaSDKTest", 
+                "/usr/bin/stitcherSDKTest",
+                "/usr/local/bin/stitcherSDKTest"
+            ]
+            
+            for exe_path in system_executables:
+                if os.path.exists(exe_path) and os.access(exe_path, os.X_OK):
+                    self.insta360_sdk_path = os.path.dirname(exe_path)  # /usr/bin or /usr/local/bin
+                    break
             else:
-                # Use project directory
-                self.insta360_sdk_path = "linux-sdk"
+                # Priority 2: Check project directory structure
+                project_paths = [
+                    "linux-sdk/MediaSDK/bin",
+                    "linux-sdk/MediaSDK", 
+                    "linux-sdk"
+                ]
+                
+                for path in project_paths:
+                    full_path = os.path.join(os.getcwd(), path)
+                    if os.path.exists(full_path):
+                        self.insta360_sdk_path = "linux-sdk"
+                        break
+                else:
+                    # Fallback
+                    self.insta360_sdk_path = "linux-sdk"
         else:
-            # Default to Windows SDK for other OS (like macOS)
+            # For other OS (like macOS, Windows), use fallback
             self.insta360_sdk_path = "sdk"
         
-        # Log the detected OS and SDK path
-        from utils.logger import logger
-        logger.info(f"Detected OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
+        # Log the detected OS and SDK path with improved error handling
+        try:
+            from utils.logger import logger
+            logger.info(f"🔧 DETECTED OS: {current_os}")
+            logger.info(f"🔧 USING SDK PATH: {self.insta360_sdk_path}")
+        except ImportError:
+            print(f"🔧 DETECTED OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
   
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """
@@ -93,19 +121,39 @@ class Settings(BaseSettings):
             return False, ""
     
     def get_sdk_bin_path(self) -> str:
-        """Get the SDK bin directory path with better path resolution and OS-specific handling"""
-        # 🔧 ENHANCED: Better path handling for different OS and setups
+        """
+        🔧 ENHANCED: Get the SDK bin directory path with system-installed SDK support
+        
+        For system-installed MediaSDK: Returns the directory containing the executable
+        For project SDK: Returns the traditional MediaSDK/bin structure
+        """
+        
+        # 🔧 Handle system-installed SDK (like /usr/bin/MediaSDKTest)
         if os.path.isabs(self.insta360_sdk_path):
-            # If absolute path is provided
-            bin_path = os.path.join(self.insta360_sdk_path, "MediaSDK", "bin")
+            # System installation - the path IS the bin directory
+            return self.insta360_sdk_path
         else:
-            # If relative path, resolve from current working directory
+            # Project installation - look for MediaSDK/bin structure
             current_dir = os.getcwd()
             bin_path = os.path.join(current_dir, self.insta360_sdk_path, "MediaSDK", "bin")
+            bin_path = os.path.normpath(bin_path)
+            return bin_path
+    
+    def get_sdk_lib_path(self) -> str:
+        """
+        🔧 NEW: Get the SDK library directory path
         
-        # Normalize the path
-        bin_path = os.path.normpath(bin_path)
-        return bin_path
+        For system-installed MediaSDK: Returns /usr/lib
+        For project SDK: Returns the MediaSDK directory  
+        """
+        if os.path.isabs(self.insta360_sdk_path):
+            # System installation - libraries are in /usr/lib
+            return "/usr/lib"
+        else:
+            # Project installation
+            current_dir = os.getcwd()
+            lib_path = os.path.join(current_dir, self.insta360_sdk_path, "MediaSDK")
+            return os.path.normpath(lib_path)
     
     def get_temp_dir(self) -> str:
         """Get the temporary directory for processing"""

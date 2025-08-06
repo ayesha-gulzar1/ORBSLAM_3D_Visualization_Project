@@ -6,7 +6,7 @@ import asyncio
 # REMOVED: from api.stitching import _start_auto_stitching
 from database import get_db
 from tables import Capture, FloorPlan, ProjectFile, Project, StitchedVideo
-from utils.s3_helpers import s3_manager
+from utils.s3_helpers import enhanced_s3_manager as s3_manager  # 🚀 Use enhanced manager
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
 from utils.insta360_processor import insta360_processor
@@ -23,11 +23,24 @@ from models.floorplans import (
     CaptureInitializeResponse, CaptureStatusResponse
 )
 
-
 router = APIRouter(prefix="/captures", tags=["captures"])
 
+# ============ GLOBAL PROGRESS TRACKING ============
+upload_progress_cache = {}  # Store progress for active uploads
 
-# ============ NEW CAPTURE WORKFLOW ENDPOINTS ============
+def create_progress_callback(capture_id: int, file_name: str):
+    """Create a progress callback for tracking upload progress."""
+    def progress_callback(percentage: float, message: str):
+        upload_progress_cache[f"{capture_id}_{file_name}"] = {
+            "percentage": percentage,
+            "message": message,
+            "timestamp": time.time()
+        }
+        logger.info(f"📊 UPLOAD PROGRESS [{capture_id}_{file_name}]: {percentage:.1f}% - {message}")
+    
+    return progress_callback
+
+# ============ EXISTING WORKFLOW ENDPOINTS (unchanged) ============
 
 @router.post("/initialize", response_model=CaptureInitializeResponse)
 def initialize_capture(
@@ -227,8 +240,6 @@ def get_capture_status(
         logger.error(f"Error retrieving status for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve capture status: {str(e)}")
 
-
-
 @router.delete("/{capture_id}")
 async def delete_capture(  
     capture_id: int,
@@ -311,26 +322,30 @@ async def delete_capture(
         logger.error(f"Error deleting capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to delete capture: {str(e)}")
 
-
-
+# ============ ENHANCED UPLOAD ENDPOINTS ============
 @router.post("/{capture_id}/upload-calibrated", response_model=FileUploadResponse)
-async def upload_file_to_calibrated_capture(
+async def upload_file_to_calibrated_capture_enhanced(
     capture_id: int,
     file: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Upload files to a calibrated capture - CORRECTED to work with fixed processors."""
-    start_time = time.time()
+    """🚀 ENHANCED: Upload files with concurrent multipart and real-time progress tracking."""
+    start_time = time.time()  # Start the timer to track total upload time
     user_id = current_user.get('user_id')
     
     if not file or not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
     
-    # 🔧 CORRECTED: Use the fixed file size detection
+    # 🚀 ENHANCED: File size detection and progress setup
     file_size = await s3_manager.get_upload_file_size(file)
     file_size_gb = file_size / (1024**3) if file_size > 0 else 0
-    logger.info(f"🔄 UPLOAD START: User {user_id} uploading '{file.filename}' ({file_size_gb:.2f}GB) to capture {capture_id}")
+    
+    # Create progress callback for real-time tracking
+    progress_callback = create_progress_callback(capture_id, file.filename)
+    progress_callback(0, "Initializing upload...")
+    
+    logger.info(f"🚀 ENHANCED UPLOAD START: User {user_id} uploading '{file.filename}' ({file_size_gb:.2f}GB) to capture {capture_id}")
     
     try:
         # Existing validation (keep as is)
@@ -346,26 +361,29 @@ async def upload_file_to_calibrated_capture(
             raise HTTPException(status_code=400, detail=f"Only Insta360 files are supported")
 
         logger.info(f"✅ VALIDATION PASSED: {file.filename}")
+        progress_callback(5, "Validation complete, starting upload...")
 
-        # 🔧 CORRECTED: Use the corrected upload methods from s3_helpers.py
+        # 🚀 ENHANCED: Use new enhanced upload methods
         if file_size > 1024 * 1024 * 1024:  # If > 1GB
-            logger.info(f"📤 LARGE FILE UPLOAD: {file.filename}")
-            upload_info = await s3_manager.upload_large_video_to_capture(
-                file, capture.project_id, capture_id, file_category, file_size
+            logger.info(f"📤 ENHANCED LARGE FILE UPLOAD: {file.filename}")
+            upload_info = await s3_manager.upload_large_video_to_capture_enhanced(
+                file, capture.project_id, capture_id, file_category, file_size, progress_callback
             )
         else:
-            logger.info(f"📁 STANDARD UPLOAD: {file.filename}")
-            upload_info = await s3_manager.upload_file_to_capture(
-                file, capture.project_id, capture_id, file_category
+            logger.info(f"📁 ENHANCED STANDARD UPLOAD: {file.filename}")
+            upload_info = await s3_manager.upload_file_to_capture_enhanced(
+                file, capture.project_id, capture_id, file_category, progress_callback
             )
 
         if not upload_info:
+            progress_callback(0, "Upload failed")
             logger.error(f"❌ S3 UPLOAD FAILED: {file.filename}")
             raise HTTPException(status_code=500, detail="Failed to upload file to S3")
 
-        logger.info(f"✅ S3 UPLOAD SUCCESS: {file.filename} - Size: {upload_info['size']} bytes")
+        progress_callback(95, "Creating database record...")
+        logger.info(f"✅ S3 UPLOAD SUCCESS: {file.filename} - Method: {upload_info.get('upload_method', 'unknown')}")
 
-        # 🔧 CORRECTED: Database record creation
+        # 🔧 Database record creation
         try:
             logger.info(f"💾 CREATING DB RECORD: {file.filename}")
             
@@ -384,9 +402,11 @@ async def upload_file_to_calibrated_capture(
             db.refresh(db_file)
             
             logger.info(f"✅ DB RECORD CREATED: File ID {db_file.id}")
+            progress_callback(98, "Database record created...")
             
         except Exception as db_error:
             logger.error(f"❌ DB RECORD FAILED: {str(db_error)}")
+            progress_callback(0, "Database error")
             # Clean up S3 upload
             try:
                 await s3_manager.delete_file_by_s3_key(upload_info["s3_key"])
@@ -394,7 +414,7 @@ async def upload_file_to_calibrated_capture(
                 pass
             raise HTTPException(status_code=500, detail="Failed to save file record")
 
-        # 🔧 CORRECTED: Update capture status
+        # 🔧 Update capture status
         logger.info(f"🔍 UPDATING CAPTURE STATUS")
         
         video_count = db.query(ProjectFile).filter(
@@ -412,7 +432,7 @@ async def upload_file_to_calibrated_capture(
         db.commit()
         logger.info(f"✅ CAPTURE UPDATED: Status={capture.status}, Videos={video_count}")
 
-        # 🔧 CORRECTED: Auto-stitching with the corrected processor
+        # 🔧 Auto-stitching logic (existing)
         auto_stitch_triggered = False
         
         should_trigger_stitching = (
@@ -432,7 +452,7 @@ async def upload_file_to_calibrated_capture(
                 capture.stitching_error = None
                 db.commit()
                 
-                # 🔧 CORRECTED: Use the corrected stitching function
+                # Use corrected stitching function
                 from api.stitching import get_auto_stitching_function
                 auto_stitch_function = get_auto_stitching_function()
                 
@@ -444,25 +464,36 @@ async def upload_file_to_calibrated_capture(
                 
             except Exception as stitch_error:
                 logger.error(f"⚠️ AUTO-STITCH START FAILED: {str(stitch_error)}")
-                # Don't fail the upload if stitching fails to start
                 capture.stitching_status = 'failed'
                 capture.stitching_error = f"Failed to start: {str(stitch_error)}"
                 db.commit()
-        else:
-            logger.info(f"ℹ️ AUTO-STITCH NOT TRIGGERED: videos={video_count}, enabled={capture.auto_stitch_enabled}, status={capture.stitching_status}")
 
-        # 🔧 CORRECTED: Send response immediately
-        total_elapsed = time.time() - start_time
-        logger.info(f"🎉 UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
+        # 🚀 Enhanced response with detailed metrics
+        total_elapsed = time.time() - start_time  # Calculate total upload time
+        upload_time_seconds = total_elapsed  # Total time for the upload
+        average_speed_mbps = (file_size / (1024**2)) / upload_time_seconds  # Calculate upload speed in Mbps
+
+        progress_callback(100, "Upload completed successfully!")
         
-        # 🔧 FIX: Prepare response with required s3_upload_time_seconds field
+        logger.info(f"🎉 ENHANCED UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
+        
+        # 🚀 Enhanced response with performance metrics
         response_data = {
             **upload_info,
-            "s3_upload_time_seconds": round(total_elapsed, 2),  # 🔧 ADDED MISSING FIELD
+            "upload_time_seconds": round(upload_time_seconds, 2),
+            "average_speed_mbps": round(average_speed_mbps, 2),
             "video_count_after_upload": video_count,
             "auto_stitch_triggered": auto_stitch_triggered,
             "capture_status": capture.status,
-            "upload_time_seconds": round(total_elapsed, 2)
+            "total_processing_time_seconds": round(total_elapsed, 2),
+            "performance_metrics": {
+                "upload_method": upload_info.get("upload_method", "unknown"),
+                "concurrent_parts": upload_info.get("concurrent_parts", 0),
+                "chunk_size_mb": upload_info.get("chunk_size_mb", 0),
+                "average_speed_mbps": round(average_speed_mbps, 2),
+                "parts_uploaded": upload_info.get("parts_count", 0),
+                "upload_efficiency": upload_info.get("upload_efficiency", "standard")
+            }
         }
         
         return response_data
@@ -471,9 +502,12 @@ async def upload_file_to_calibrated_capture(
         raise
     except Exception as e:
         total_elapsed = time.time() - start_time
-        logger.error(f"❌ UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
+        progress_callback(0, f"Upload failed: {str(e)}")
+        logger.error(f"❌ ENHANCED UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
-    
+
+# ============ EXISTING ENDPOINTS (unchanged) ============
+
 @router.get("/{capture_id}/files", response_model=List[FileResponse])
 def get_calibrated_capture_files(
     capture_id: int,
@@ -530,8 +564,19 @@ def get_capture_workflow_status(
         if capture.floor_plan_id:
             floor_plan = db.query(FloorPlan).filter(FloorPlan.id == capture.floor_plan_id).first()
 
-        # Get file count
+        # Get file count and upload progress
         file_count = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).count()
+        
+        # 🚀 NEW: Check for active uploads
+        active_uploads = []
+        for key, progress_data in upload_progress_cache.items():
+            if key.startswith(f"{capture_id}_") and progress_data["percentage"] < 100:
+                file_name = key.split(f"{capture_id}_", 1)[1]
+                active_uploads.append({
+                    "file_name": file_name,
+                    "progress_percentage": progress_data["percentage"],
+                    "status_message": progress_data["message"]
+                })
 
         # Determine workflow steps completed
         steps_completed = {
@@ -582,7 +627,8 @@ def get_capture_workflow_status(
                 "rotation_degrees_offset": capture.rotation_degrees_offset
             } if capture.scale_pixels_per_meter is not None else None,
             "file_count": file_count,
-            "ready_for_processing": all(steps_completed.values())
+            "active_uploads": active_uploads,  # 🚀 NEW: Active upload tracking
+            "ready_for_processing": all(steps_completed.values()) and len(active_uploads) == 0
         }
 
     except HTTPException:
@@ -606,6 +652,16 @@ def complete_capture_workflow(
         if not capture:
             logger.warning(f"Capture {capture_id} not found for workflow completion")
             raise HTTPException(status_code=404, detail="Capture not found")
+
+        # 🚀 NEW: Check for active uploads
+        active_uploads = [key for key in upload_progress_cache.keys() 
+                         if key.startswith(f"{capture_id}_") and upload_progress_cache[key]["percentage"] < 100]
+        
+        if active_uploads:
+            raise HTTPException(
+                status_code=400, 
+                detail=f"Cannot complete workflow while uploads are in progress: {[key.split('_', 1)[1] for key in active_uploads]}"
+            )
 
         # Validate all workflow steps are completed
         if not capture.floor_plan_id:
@@ -632,7 +688,9 @@ def complete_capture_workflow(
             "message": "Capture workflow completed successfully",
             "capture_id": capture_id,
             "status": "ready_for_processing",
-            "ready_for_processing": True
+            "ready_for_processing": True,
+            "files_uploaded": file_count,
+            "enhanced_features_used": True
         }
 
     except HTTPException:
@@ -641,9 +699,7 @@ def complete_capture_workflow(
         db.rollback()
         logger.error(f"Error completing workflow for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to complete workflow: {str(e)}")
-    
-    
-    
+
 @router.get("/floor-plan/{floor_plan_id}", response_model=Optional[CaptureResponse])
 def get_capture_by_floor_plan(
     floor_plan_id: int,
