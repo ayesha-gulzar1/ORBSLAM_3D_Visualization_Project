@@ -56,25 +56,48 @@ class Settings(BaseSettings):
         """Dynamically set SDK path based on operating system and installation."""
         current_os = platform.system().lower()
         
-        if current_os == "windows":
-            self.insta360_sdk_path = "sdk"
-        elif current_os == "linux":
-            # 🔧 LINUX SDK: Enhanced path detection for Linux
-            # Check for system installation first
-            if os.path.exists("/usr/local/bin/stitcherSDKTest"):
-                self.insta360_sdk_path = "/usr/local/bin"
-            elif os.path.exists("/usr/bin/stitcherSDKTest"):
-                self.insta360_sdk_path = "/usr/bin"
+        if current_os == "linux":
+            # 🔧 LINUX SDK: Enhanced path detection for system-installed MediaSDK
+            
+            # Priority 1: Check for system-installed MediaSDK executables
+            system_executables = [
+                "/usr/bin/MediaSDKTest",
+                "/usr/local/bin/MediaSDKTest", 
+                "/usr/bin/stitcherSDKTest",
+                "/usr/local/bin/stitcherSDKTest"
+            ]
+            
+            for exe_path in system_executables:
+                if os.path.exists(exe_path) and os.access(exe_path, os.X_OK):
+                    self.insta360_sdk_path = os.path.dirname(exe_path)  # /usr/bin or /usr/local/bin
+                    break
             else:
-                # Use project directory
-                self.insta360_sdk_path = "linux-sdk"
+                # Priority 2: Check project directory structure
+                project_paths = [
+                    "linux-sdk/MediaSDK/bin",
+                    "linux-sdk/MediaSDK", 
+                    "linux-sdk"
+                ]
+                
+                for path in project_paths:
+                    full_path = os.path.join(os.getcwd(), path)
+                    if os.path.exists(full_path):
+                        self.insta360_sdk_path = "linux-sdk"
+                        break
+                else:
+                    # Fallback
+                    self.insta360_sdk_path = "linux-sdk"
         else:
             # For other OS (like macOS, Windows), use fallback
             self.insta360_sdk_path = "sdk"
         
-        # Log the detected OS and SDK path
-        from utils.logger import logger
-        logger.info(f"Detected OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
+        # Log the detected OS and SDK path with improved error handling
+        try:
+            from utils.logger import logger
+            logger.info(f"🔧 DETECTED OS: {current_os}")
+            logger.info(f"🔧 USING SDK PATH: {self.insta360_sdk_path}")
+        except ImportError:
+            print(f"🔧 DETECTED OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
   
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """
@@ -98,8 +121,14 @@ class Settings(BaseSettings):
             return False, ""
     
     def get_sdk_bin_path(self) -> str:
-        """Get the SDK bin directory path with better path resolution and OS-specific handling"""
-        # 🔧 ENHANCED: Better path handling for different OS and setups
+        """
+        🔧 ENHANCED: Get the SDK bin directory path with system-installed SDK support
+        
+        For system-installed MediaSDK: Returns the directory containing the executable
+        For project SDK: Returns the traditional MediaSDK/bin structure
+        """
+        
+        # 🔧 Handle system-installed SDK (like /usr/bin/MediaSDKTest)
         if os.path.isabs(self.insta360_sdk_path):
             # System installation - the path IS the bin directory
             return self.insta360_sdk_path
