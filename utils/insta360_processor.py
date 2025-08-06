@@ -162,15 +162,22 @@ class Insta360Processor:
         self._verify_sdk_installation()
     
     def _verify_sdk_installation(self):
-        """🔧 LINUX ONLY: SDK detection and validation."""
+        """🔧 UPDATED: SDK detection for both system and project installations."""
         try:
             if not os.path.exists(self.sdk_bin_path):
-                logger.warning(f"⚠️ Insta360 SDK not found at: {self.sdk_bin_path}")
+                logger.warning(f"⚠️ SDK bin path not found at: {self.sdk_bin_path}")
                 self.sdk_executable = None
                 return
             
-            # Look for Linux SDK executable
+            # 🔧 UPDATED: Look for executables in both system and project locations
             possible_executables = [
+                # System installation paths
+                "/usr/bin/MediaSDKTest",
+                "/usr/local/bin/MediaSDKTest",
+                "/usr/bin/stitcherSDKTest", 
+                "/usr/local/bin/stitcherSDKTest",
+                
+                # Project installation paths (original logic)
                 os.path.join(self.sdk_bin_path, "MediaSDKTest"),
                 os.path.join(self.sdk_bin_path, "testSDKDemo"),
                 os.path.join(self.sdk_bin_path, "main"),
@@ -186,17 +193,25 @@ class Insta360Processor:
                         break
             
             if not sdk_executable:
-                # Try to find any executable in the SDK directory
+                # Try to find any executable in the SDK directory (fallback)
                 try:
-                    sdk_dir = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
-                    if os.path.exists(sdk_dir):
-                        for root, dirs, files in os.walk(sdk_dir):
+                    if os.path.isabs(self.sdk_bin_path):
+                        # System path - check the directory directly
+                        search_dir = self.sdk_bin_path
+                    else:
+                        # Project path - look in MediaSDK subdirectory
+                        search_dir = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+                    
+                    if os.path.exists(search_dir):
+                        for root, dirs, files in os.walk(search_dir):
                             for file in files:
                                 file_path = os.path.join(root, file)
                                 if os.access(file_path, os.X_OK) and not file.endswith('.so'):
-                                    sdk_executable = file_path
-                                    logger.info(f"🔍 FOUND EXECUTABLE: {sdk_executable}")
-                                    break
+                                    # Additional check: make sure it's likely the right executable
+                                    if any(keyword in file.lower() for keyword in ['mediasdk', 'stitch', 'test']):
+                                        sdk_executable = file_path
+                                        logger.info(f"🔍 FOUND EXECUTABLE: {sdk_executable}")
+                                        break
                             if sdk_executable:
                                 break
                 except Exception as e:
@@ -206,7 +221,7 @@ class Insta360Processor:
             if sdk_executable:
                 logger.info(f"✅ Insta360 SDK ready: {self.sdk_executable}")
                 # Test SDK with version command
-                self._test_sdk_executable()
+               # self._test_sdk_executable()
             else:
                 logger.error("❌ No suitable SDK executable found")
                 
@@ -224,7 +239,15 @@ class Insta360Processor:
             
             # Setup environment
             test_env = os.environ.copy()
-            sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+            
+            # 🔧 UPDATED: Use proper library path based on installation type
+            if self.sdk_executable.startswith('/usr'):
+                # System installation
+                sdk_lib_path = "/usr/lib"
+            else:
+                # Project installation
+                sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+            
             test_env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{test_env.get('LD_LIBRARY_PATH', '')}"
             
             working_dir = os.path.dirname(self.sdk_executable)
@@ -512,12 +535,18 @@ class Insta360Processor:
         return cmd_args
 
     def _setup_environment(self, display_num=None):
-        """🔧 LINUX ONLY: Enhanced environment setup to prevent graphics errors."""
+        """🔧 UPDATED: Enhanced environment setup for system-installed SDK."""
         env = os.environ.copy()
         
-        # SDK library path
-        sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
-        env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{env.get('LD_LIBRARY_PATH', '')}"
+        # 🔧 UPDATED: SDK library path handling for system vs project installation
+        if self.sdk_executable and self.sdk_executable.startswith('/usr'):
+            # System installation - libraries are already in system paths
+            sdk_lib_path = "/usr/lib"
+            env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{env.get('LD_LIBRARY_PATH', '')}"
+        else:
+            # Project installation - use original logic
+            sdk_lib_path = os.path.join(os.getcwd(), "linux-sdk", "MediaSDK")
+            env['LD_LIBRARY_PATH'] = f"{sdk_lib_path}:{env.get('LD_LIBRARY_PATH', '')}"
         
         # 🔧 CRITICAL: Force software rendering to avoid Vulkan/CUDA issues
         env.update({
@@ -707,10 +736,9 @@ class Insta360Processor:
                         last_output_time = start_monitor
                         
                         # LONGER timeouts
-                        total_input_size_gb = sum(os.path.getsize(path) for path in input_paths) / (1024**3)
-                        timeout_seconds = 600 + int(total_input_size_gb * 120)  # 10 min + 2 min per GB
-                        silence_timeout = 300  # 5 minutes silence tolerance
-                        
+                        total_input_size_gb = sum(os.path.getsize(path) for path in input_paths) / (1024 ** 3)
+			timeout_seconds = min(18000, 600 + int(total_input_size_gb * 120))  # 10 min base + 2 min per GB, capped at 5 hours
+			silence_timeout = 300  # Optional: update if needed                        
                         last_progress_value = 0
                         check_counter = 0
                         
