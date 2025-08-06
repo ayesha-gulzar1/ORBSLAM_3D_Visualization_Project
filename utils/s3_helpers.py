@@ -1,7 +1,7 @@
 import boto3
 from botocore.exceptions import ClientError
 from settings import settings
-from typing import Optional, BinaryIO, List, Dict, Tuple
+from typing import Optional, BinaryIO, List, Dict, Tuple, Any
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -1294,6 +1294,84 @@ class EnhancedS3Manager:
             if upload_id:
                 await self.cleanup_failed_upload(s3_key, upload_id)
             return None
+
+    async def delete_project_directory(self, project_id: int) -> Dict[str, Any]:
+        """🚀 NEW: Delete entire project directory structure from S3."""
+        try:
+            project_prefix = f"{settings.s3_prefix}{project_id}/"
+            logger.info(f"🗑️ DELETING PROJECT DIRECTORY: {project_prefix}")
+            
+            # List all objects in the project directory
+            loop = asyncio.get_event_loop()
+            
+            # Get all objects with the project prefix
+            objects_to_delete = []
+            paginator = self.s3_client.get_paginator('list_objects_v2')
+            
+            async def list_objects():
+                page_iterator = paginator.paginate(
+                    Bucket=self.bucket_name,
+                    Prefix=project_prefix
+                )
+                
+                object_keys = []
+                for page in page_iterator:
+                    if 'Contents' in page:
+                        for obj in page['Contents']:
+                            object_keys.append(obj['Key'])
+                return object_keys
+            
+            # Execute listing in thread pool
+            object_keys = await loop.run_in_executor(self.executor, lambda: [
+                obj['Key'] for page in paginator.paginate(
+                    Bucket=self.bucket_name,
+                    Prefix=project_prefix
+                ) for obj in page.get('Contents', [])
+            ])
+            
+            if not object_keys:
+                logger.info(f"✅ No objects found in project directory: {project_prefix}")
+                return {
+                    "success": True,
+                    "objects_deleted": 0,
+                    "message": "No objects found to delete"
+                }
+            
+            logger.info(f"📋 Found {len(object_keys)} objects to delete in project {project_id}")
+            
+            # Delete objects in batches using existing method
+            delete_result = await self.delete_multiple_objects(object_keys)
+            
+            deleted_count = len(delete_result.get('deleted', []))
+            failed_count = len(delete_result.get('errors', []))
+            
+            if failed_count > 0:
+                logger.warning(f"⚠️ PROJECT DELETION PARTIAL: {deleted_count} deleted, {failed_count} failed")
+                return {
+                    "success": False,
+                    "objects_deleted": deleted_count,
+                    "objects_failed": failed_count,
+                    "failed_objects": delete_result.get('errors', []),
+                    "message": f"Partially deleted project directory. {failed_count} objects failed."
+                }
+            else:
+                logger.info(f"✅ PROJECT DELETION COMPLETE: {deleted_count} objects deleted")
+                return {
+                    "success": True,
+                    "objects_deleted": deleted_count,
+                    "objects_failed": 0,
+                    "message": f"Successfully deleted entire project directory ({deleted_count} objects)"
+                }
+                
+        except Exception as e:
+            logger.error(f"❌ PROJECT DIRECTORY DELETION FAILED: {str(e)}")
+            return {
+                "success": False,
+                "objects_deleted": 0,
+                "objects_failed": 0,
+                "error": str(e),
+                "message": f"Failed to delete project directory: {str(e)}"
+            }
 
     # Add missing method for compatibility
     async def delete_file_by_s3_key(self, s3_key: str) -> bool:

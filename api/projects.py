@@ -220,8 +220,19 @@ async def delete_project(
                     logger.info("No existing individual S3 objects found")
             
             # Delete entire project directory structure
-            await s3_manager.delete_project_directory(project_id)
-            logger.info(f"Deleted S3 directory structure for project {project_id}")
+            deletion_result = await s3_manager.delete_project_directory(project_id)
+            
+            if deletion_result.get("success", False):
+                objects_deleted = deletion_result.get("objects_deleted", 0)
+                logger.info(f"✅ Successfully deleted S3 directory for project {project_id} ({objects_deleted} objects)")
+            else:
+                objects_failed = deletion_result.get("objects_failed", 0)
+                error_msg = deletion_result.get("message", "Unknown error")
+                if objects_failed > 0:
+                    logger.warning(f"⚠️ Partial S3 deletion for project {project_id}: {error_msg}")
+                else:
+                    logger.error(f"❌ S3 directory deletion failed for project {project_id}: {error_msg}")
+                    # Don't raise exception for partial failures, but log them
             
         except Exception as s3_error:
             logger.error(f"S3 cleanup failed for project {project_id}: {str(s3_error)}")
