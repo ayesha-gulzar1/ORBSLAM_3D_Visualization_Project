@@ -4,28 +4,30 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
 
 ## 🚀 Features
 
-- **User Management System**: Complete user registration, authentication, and role-based access control
+- **User Management System**: JWT-based authentication with admin access control
 - **Project Management**: Create, update, and manage construction projects with detailed metadata
-- **Capture Management**: Upload and manage Insta360 camera captures (.insp/.insv files) with AWS S3 storage
-- **Video Stitching**: Advanced Insta360 video stitching with support for both Windows and Linux SDKs
-- **Floor Plan Management**: Upload and manage project floor plans (PDF, JPEG, PNG) with image processing
-- **File Storage**: Secure AWS S3 integration for scalable file storage and retrieval
-- **Real-time API**: FastAPI-based REST API with automatic OpenAPI documentation
-- **Database Management**: PostgreSQL with Alembic migrations for data persistence
-- **Security**: JWT-based authentication with bcrypt password hashing
+- **Capture Management**: Upload and manage Insta360 camera captures (.insp/.insv files) with optimized AWS S3 storage
+- **Advanced Video Stitching**: High-performance Insta360 video stitching with Linux MediaSDK support
+- **Floor Plan Management**: Upload and manage project floor plans (PDF, JPEG, PNG) with advanced image processing
+- **Optimized File Storage**: Enhanced AWS S3 integration with multipart uploads, concurrent processing, and ultra-streaming for large files
+- **Performance Monitoring**: Real-time progress tracking, memory optimization, and system resource management
+- **Real-time API**: FastAPI-based REST API with comprehensive OpenAPI documentation
+- **Database Management**: PostgreSQL with SQLAlchemy ORM and Alembic migrations
+- **Security**: JWT token authentication with bcrypt password hashing
 
 ## 🛠️ Technical Stack
 
-- **Backend Framework**: FastAPI (Python)
-- **Database**: PostgreSQL with SQLAlchemy ORM
-- **Authentication**: JWT tokens with bcrypt password hashing
-- **File Storage**: AWS S3 for scalable cloud storage
+- **Backend Framework**: FastAPI (Python) with CORS middleware
+- **Database**: PostgreSQL with SQLAlchemy ORM and Alembic migrations
+- **Authentication**: JWT tokens with bcrypt password hashing and admin access control
+- **File Storage**: AWS S3 with optimized multipart uploads and concurrent processing
 - **Image Processing**: Pillow for image manipulation, PyMuPDF for PDF handling
-- **Video Processing**: Insta360 MediaSDK for 360° video stitching
-- **API Documentation**: OpenAPI (Swagger UI) with automatic generation
-- **Database Migrations**: Alembic for schema versioning
-- **Logging**: Colorlog for structured logging
-- **Configuration**: Pydantic Settings with environment variable support
+- **Video Processing**: Insta360 MediaSDK (Linux) with headless display support and performance optimization
+- **Performance Optimization**: Multi-threaded processing, memory management, and system resource monitoring
+- **API Documentation**: OpenAPI (Swagger UI) with automatic generation at `/docs` and `/redoc`
+- **Database Migrations**: Alembic for schema versioning and database management
+- **Logging**: Colorlog for structured logging with performance monitoring
+- **Configuration**: Pydantic Settings with dynamic environment detection and optimization
 
 ## 📋 Prerequisites
 
@@ -33,7 +35,9 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
 - PostgreSQL database
 - AWS S3 bucket and credentials
 - Virtual environment (recommended)
-- **Insta360 MediaSDK** (see SDK Setup section below)
+- **Linux Operating System** (Ubuntu/Debian recommended)
+- **Insta360 MediaSDK for Linux** (see SDK Setup section below)
+- **System Dependencies**: CUDA 11.1, g++ compiler, build-essential
 
 ## 🔧 Installation
 
@@ -71,10 +75,16 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
    S3_BUCKET_NAME=your_s3_bucket_name
    S3_PREFIX=myprojects/
 
-   # Admin Credentials (optional - defaults provided)
+   # Admin Credentials (required for authentication)
    ADMIN_EMAIL=admin123@gmail.com
    ADMIN_PASSWORD=admin123
    ADMIN_TOKEN=aibimz_admin_token_123456
+   
+   # Performance Optimization Settings (optional)
+   UPLOAD_MAX_CONCURRENT_PARTS=10
+   UPLOAD_CHUNK_SIZE_MB=200
+   STITCHING_CPU_THREADS=4
+   UPLOAD_MEMORY_OPT=true
    ```
 5. **Run database migrations:**
 
@@ -89,23 +99,9 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
 
 ## 🎥 Insta360 SDK Setup
 
-AiBimZ supports both Windows and Linux Insta360 MediaSDK for video stitching. The system automatically detects your operating system and uses the appropriate SDK.
+AiBimZ is optimized for Linux systems and uses the Insta360 MediaSDK for high-performance video stitching. The system automatically detects your operating system and SDK installation.
 
-### Windows SDK Setup
-
-1. **SDK Location**: Place the Windows Insta360 MediaSDK in the `sdk/` directory
-2. **Structure**: Ensure the SDK has the following structure:
-   ```
-   sdk/
-   └── MediaSDK/
-       └── bin/
-           ├── MediaSDKTest.exe
-           ├── main.exe
-           └── (other executables)
-   ```
-3. **Verification**: The system will automatically detect and verify the Windows SDK
-
-### Linux SDK Setup
+### Linux SDK Setup (Primary Platform)
 
 1. **Install the SDK package** (recommended):
    ```bash
@@ -144,25 +140,37 @@ AiBimZ supports both Windows and Linux Insta360 MediaSDK for video stitching. Th
            └── (model files)
    ```
 
-### SDK Verification
+### SDK Verification & Performance Features
 
 The system automatically:
-- Detects your operating system (Windows/Linux)
-- Selects the appropriate SDK path (`sdk/` for Windows, `linux-sdk/` for Linux)
-- Verifies SDK installation and executable availability
-- Provides helpful error messages if setup is incomplete
+- **Auto-detects Linux OS** and configures optimal SDK paths
+- **Verifies SDK installation** with system-installed or project-local MediaSDK
+- **Optimizes performance** with CPU threading and memory management
+- **Enables headless processing** with Xvfb or software rendering fallback
+- **Provides detailed logging** for troubleshooting and monitoring
+
+### Advanced Performance Features
+
+- **🚀 Multi-threaded Processing**: Automatic CPU core detection and optimal thread allocation
+- **🚀 Memory Optimization**: Dynamic memory management with 15% RAM reservation
+- **🚀 Headless Display Support**: Xvfb integration for server environments
+- **🚀 Progress Monitoring**: Real-time stitching progress tracking and status updates
+- **🚀 Concurrent Job Management**: Multiple stitching jobs with resource management
 
 ### Troubleshooting
 
-**Windows Issues**:
-- Ensure `MediaSDKTest.exe` or `main.exe` exists in `sdk/MediaSDK/bin/`
-- Check that all required model files are present
+**Linux SDK Issues**:
+- Verify CUDA 11.1 installation: `nvcc --version`
+- Check g++ compiler: `g++ --version` (Ubuntu 9.4.0+ required)
+- Ensure MediaSDK is installed: `dpkg -l | grep MediaSDK`
+- Test SDK executable: `which MediaSDKTest` or `which testSDKDemo`
+- Check system resources: Use the optimization test script `python test_optimizations.py`
 
-**Linux Issues**:
-- Verify CUDA 11.1 is installed: `nvcc --version`
-- Check g++ version: `g++ --version`
-- Ensure MediaSDK library is installed: `dpkg -l | grep MediaSDK`
-- Try the compilation script: `./compile_linux_sdk.sh`
+**Performance Optimization**:
+- Monitor system resources during stitching operations
+- Adjust `STITCHING_CPU_THREADS` environment variable based on your CPU
+- Enable ultra-streaming for files >5GB with `UPLOAD_ULTRA_THRESHOLD_GB`
+- Use the built-in performance monitoring and logging features
 
 ## 🌐 API Documentation
 
@@ -173,39 +181,44 @@ Once the server is running, access the comprehensive API documentation at:
 
 ### Available API Endpoints
 
-- **Users** (`/users`): User registration, authentication, and management
-- **Projects** (`/projects`): Project creation, updates, and file management
-- **Captures** (`/captures`): Insta360 capture upload and management
-- **Floor Plans** (`/floor-plans`): Floor plan upload and management
-- **Stitching** (`/stitching`): Video stitching operations and status
+- **Users** (`/api/users`): JWT authentication and admin management
+- **Projects** (`/api/projects`): Project creation, updates, and file management
+- **Captures** (`/api/captures`): Insta360 capture upload, processing, and management
+- **Floor Plans** (`/api/floor-plans`): Floor plan upload, processing, and management
+- **Stitching** (`/stitching`): Advanced video stitching operations, status monitoring, and progress tracking
 
 ## 📊 Project Structure
 
 ```
 AIBIMZ-EvrenAI/
-├── alembic/            # Database migrations
-│   ├── versions/       # Migration files
-│   └── env.py         # Migration environment
-├── api/                # API endpoints
-│   ├── users.py       # User management endpoints
-│   ├── projects.py    # Project management endpoints
-│   ├── captures.py    # Capture management endpoints
-│   └── floorplans.py  # Floor plan management endpoints
-├── models/             # Pydantic data models
-│   ├── users.py       # User models
-│   ├── projects.py    # Project models
-│   └── floorplans.py  # Floor plan models
-├── utils/              # Utility functions
-│   ├── auth_helpers.py # Authentication utilities
-│   ├── s3_helpers.py  # AWS S3 integration
-│   └── logger.py      # Logging configuration
-├── logs/              # Application logs
-├── main.py            # FastAPI application entry point
-├── database.py        # Database configuration
-├── settings.py        # Application settings
-├── tables.py          # SQLAlchemy table definitions
-├── requirements.txt   # Project dependencies
-└── alembic.ini       # Alembic configuration
+├── alembic/               # Database migrations
+│   ├── versions/          # Migration files
+│   └── env.py            # Migration environment
+├── api/                   # API endpoints
+│   ├── users.py          # JWT authentication endpoints
+│   ├── projects.py       # Project management endpoints
+│   ├── captures.py       # Capture upload and processing endpoints
+│   ├── floorplans.py     # Floor plan management endpoints
+│   └── stitching.py      # Video stitching and status endpoints
+├── models/                # Pydantic data models
+│   ├── users.py          # User authentication models
+│   ├── projects.py       # Project and capture models
+│   └── floorplans.py     # Floor plan models
+├── utils/                 # Utility functions and optimizations
+│   ├── auth_helpers.py   # JWT authentication utilities
+│   ├── s3_helpers.py     # Enhanced AWS S3 integration with optimizations
+│   ├── insta360_processor.py # Optimized Insta360 video processing
+│   └── logger.py         # Structured logging configuration
+├── linux-sdk/             # Insta360 MediaSDK for Linux
+├── logs/                  # Application logs
+├── main.py               # FastAPI application entry point
+├── database.py           # Database configuration
+├── settings.py           # Enhanced application settings with optimization
+├── tables.py             # SQLAlchemy table definitions with stitching support
+├── optimization_config.py # Performance optimization configurations
+├── test_optimizations.py # Optimization testing and validation
+├── requirements.txt      # Project dependencies
+└── alembic.ini          # Alembic configuration
 ```
 
 ## 🎯 Implementation Status
@@ -213,81 +226,152 @@ AIBIMZ-EvrenAI/
 ### ✅ Completed Features
 
 - [X] **Core Infrastructure Setup**
+  - [X] FastAPI application with CORS middleware and OpenAPI documentation
+  - [X] PostgreSQL database integration with SQLAlchemy ORM
+  - [X] Alembic database migrations with comprehensive schema
+  - [X] Dynamic environment-based configuration management with OS detection
 
-  - [X] FastAPI application with CORS middleware
-  - [X] PostgreSQL database integration with SQLAlchemy
-  - [X] Alembic database migrations
-  - [X] Environment-based configuration management
-- [X] **User Management System**
+- [X] **Advanced User Management System**
+  - [X] JWT token-based authentication with admin access control
+  - [X] Secure password hashing with bcrypt
+  - [X] Admin user auto-creation and management
+  - [X] Role-based access control with user permissions
 
-  - [X] User registration and authentication
-  - [X] JWT token-based authentication
-  - [X] Password hashing with bcrypt
-  - [X] Role-based access control
-  - [X] Admin user creation
-- [X] **Project Management**
+- [X] **Enhanced Project Management**
+  - [X] Project creation, updates, and metadata management
+  - [X] Optimized project file upload to AWS S3 with multipart support
+  - [X] Project listing, retrieval, and comprehensive CRUD operations
+  - [X] Project-based file organization and management
 
-  - [X] Project creation and management
-  - [X] Project file upload to AWS S3
-  - [X] Project metadata management
-  - [X] Project listing and retrieval
-- [X] **Capture Management**
+- [X] **Advanced Capture Management**
+  - [X] Insta360 file upload (.insp/.insv) with validation
+  - [X] Enhanced capture initialization and processing workflow
+  - [X] Real-time progress tracking and status monitoring
+  - [X] Optimized AWS S3 integration with concurrent uploads
+  - [X] Auto-stitching workflow with job queue management
 
-  - [X] Insta360 file upload (.insp/.insv)
-  - [X] Capture initialization workflow
-  - [X] File validation and processing
-  - [X] AWS S3 integration for file storage
-- [X] **Floor Plan Management**
+- [X] **Comprehensive Floor Plan Management**
+  - [X] Multi-format floor plan upload (PDF, JPEG, PNG)
+  - [X] Advanced image processing with Pillow and PyMuPDF
+  - [X] Floor plan CRUD operations with metadata
+  - [X] Image dimension extraction and processing
 
-  - [X] Floor plan upload (PDF, JPEG, PNG)
-  - [X] Image processing with Pillow
-  - [X] PDF handling with PyMuPDF
-  - [X] Floor plan CRUD operations
-- [X] **File Storage & Processing**
+- [X] **Optimized File Storage & Processing**
+  - [X] Enhanced AWS S3 integration with performance optimizations
+  - [X] Advanced multipart uploads with concurrent processing
+  - [X] Ultra-streaming support for large files (>5GB)
+  - [X] Memory-optimized uploads with progress tracking
+  - [X] Comprehensive file type validation and security
 
-  - [X] AWS S3 integration
-  - [X] Multipart file uploads
-  - [X] File type validation
-  - [X] Secure file access URLs
+- [X] **High-Performance Video Stitching**
+  - [X] Linux Insta360 MediaSDK integration with headless support
+  - [X] Multi-threaded video processing with CPU optimization
+  - [X] Real-time progress monitoring and status updates
+  - [X] Concurrent stitching job management
+  - [X] Memory management with automatic resource allocation
+  - [X] Headless display support (Xvfb) for server environments
 
-### 🔄 In Progress
+- [X] **Performance Optimization & Monitoring**
+  - [X] System resource monitoring (CPU, memory, disk)
+  - [X] Dynamic thread allocation based on system capabilities
+  - [X] Performance testing and validation suite
+  - [X] Optimization configuration management
+  - [X] Real-time performance logging and metrics
 
-- [ ] **Advanced Analytics**
+### 🔄 Current Development Focus
 
-  - [ ] AI-powered project insights
-  - [ ] Progress tracking algorithms
-  - [ ] Delay prediction models
-- [ ] **Real-time Monitoring**
+- [ ] **Advanced Analytics & AI Integration**
+  - [ ] AI-powered project insights and analytics
+  - [ ] Construction progress tracking algorithms
+  - [ ] Delay prediction and risk assessment models
+  - [ ] Automated quality control and safety monitoring
 
+- [ ] **Real-time Monitoring & Notifications**
   - [ ] Live construction progress tracking
-  - [ ] Real-time notifications
-  - [ ] WebSocket integration
+  - [ ] WebSocket integration for real-time updates
+  - [ ] Push notifications for project milestones
+  - [ ] Dashboard with live metrics and KPIs
 
-### 📋 Planned Features
+### 📋 Future Roadmap
 
-- [ ] **BIM Integration**
+- [ ] **BIM Integration & 3D Processing**
+  - [ ] 3D model integration and visualization
+  - [ ] BIM data synchronization and comparison
+  - [ ] Point cloud generation from 360° videos
+  - [ ] 3D progress tracking and measurements
 
-  - [ ] 3D model integration
-  - [ ] BIM data synchronization
-  - [ ] Model comparison tools
-- [ ] **Computer Vision**
+- [ ] **Computer Vision & Machine Learning**
+  - [ ] Automated construction progress detection
+  - [ ] Quality control automation with AI
+  - [ ] Safety monitoring and incident detection
+  - [ ] Object recognition and tracking in 360° videos
 
-  - [ ] Automated progress detection
-  - [ ] Quality control automation
-  - [ ] Safety monitoring
+- [ ] **Enhanced User Experience**
+  - [ ] Web-based dashboard for project monitoring
+  - [ ] Mobile application for field operations
+  - [ ] Advanced reporting and export features
+  - [ ] Multi-tenant support for enterprise clients
 
 ## 🔒 Security Features
 
-- **Authentication**: JWT-based secure authentication
-- **Password Security**: bcrypt hashing with salt
-- **Input Validation**: Pydantic models for data validation
-- **File Security**: AWS S3 with secure access policies
-- **CORS Protection**: Configurable CORS middleware
-- **Role-based Access**: User role management system
+- **JWT Authentication**: Secure token-based authentication with admin access control
+- **Password Security**: bcrypt hashing with salt for secure password storage
+- **Input Validation**: Comprehensive Pydantic models for data validation
+- **File Security**: AWS S3 with secure access policies and file type validation
+- **CORS Protection**: Configurable CORS middleware for cross-origin requests
+- **Role-based Access**: Admin role management with permission controls
+- **Secure File Uploads**: File type validation and secure S3 storage with signed URLs
 
 ## 🚀 Getting Started
 
-1. **Quick Start**: Follow the installation steps above
-2. **Create Admin User**: Use the default admin credentials or set your own in `.env`
-3. **Upload Files**: Start by creating a project and uploading Insta360 captures
-4. **API Testing**: Use the Swagger UI at `/docs` to test all endpoints
+1. **Quick Start**: Follow the installation steps above to set up your environment
+2. **Admin Authentication**: Use the configured admin credentials from your `.env` file
+3. **Create Projects**: Start by creating a project to organize your captures and floor plans
+4. **Upload Insta360 Files**: Upload .insv video files for processing and stitching
+5. **Monitor Progress**: Use the stitching endpoints to track video processing status
+6. **API Testing**: Access comprehensive API documentation at `/docs` and `/redoc`
+
+## 🧪 Testing & Optimization
+
+Run the optimization test suite to validate system performance:
+
+```bash
+python test_optimizations.py
+```
+
+This will test:
+- System resource availability (CPU, memory, disk)
+- S3 upload configuration and performance
+- Insta360 SDK installation and functionality
+- Stitching configuration and optimization settings
+- Performance benchmarks and recommendations
+
+## 📈 Performance Monitoring
+
+The system includes built-in performance monitoring:
+
+- **Real-time Progress Tracking**: Monitor stitching progress and system resources
+- **Memory Management**: Automatic memory optimization for large file processing
+- **CPU Optimization**: Dynamic thread allocation based on system capabilities
+- **Upload Performance**: Concurrent multipart uploads with progress tracking
+- **System Metrics**: CPU, memory, and disk usage monitoring during operations
+
+## 🛠️ Optimization Configuration
+
+Customize performance settings via environment variables:
+
+```bash
+# Upload Optimization
+UPLOAD_MAX_CONCURRENT_PARTS=10    # Concurrent upload parts
+UPLOAD_CHUNK_SIZE_MB=200          # Chunk size for multipart uploads
+UPLOAD_MEMORY_OPT=true            # Enable memory optimization
+
+# Stitching Optimization  
+STITCHING_CPU_THREADS=4           # CPU threads for stitching
+STITCHING_OUTPUT_WIDTH=1920       # Output video width
+STITCHING_OUTPUT_HEIGHT=960       # Output video height
+STITCHING_BITRATE=12000000        # Video bitrate
+
+# Ultra-streaming for large files
+UPLOAD_ULTRA_THRESHOLD_GB=5.0     # Enable ultra-streaming for files >5GB
+```

@@ -37,9 +37,7 @@ class Settings(BaseSettings):
     max_concurrent_uploads: int = 3       # Maximum concurrent upload jobs
     upload_memory_optimization: bool = True  # Enable memory-optimized uploads
     
-    # Insta360 camera file extensions - ONLY THESE ARE ALLOWED
-    # .insp files are Insta360 photo files (360-degree photos, sometimes called "spherical photos")
-    # .insv files are Insta360 video files (360-degree videos, sometimes called "spherical videos")
+    
     insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
     insta360_video_extensions: list[str] = [".insv"]  # Insta360 video files
    
