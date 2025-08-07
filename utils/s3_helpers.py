@@ -931,13 +931,32 @@ class EnhancedS3Manager:
             return 0
 
     # Directory management methods (keeping existing ones)
+    async def create_project_structure(self, project_id: int) -> str:
+        """Create the S3 directory structure for a new project."""
+        project_path = f"{settings.s3_prefix}{project_id}"
+        
+        directories = [
+            f"{project_path}/",
+            f"{project_path}/captures/",
+            f"{project_path}/floorplans/"
+        ]
+        
+        for directory in directories:
+            try:
+                await self.upload_file_object(b"", directory + ".keep")
+                logger.info(f"Created S3 directory: {directory}")
+            except Exception as e:
+                logger.warning(f"Could not create project directory marker {directory}: {e}")
+        
+        logger.info(f"Successfully created S3 project structure at: {project_path}")
+        return project_path
+
     async def create_capture_structure(self, project_id: int, capture_id: int) -> str:
         """Create the S3 directory structure for a new capture."""
         capture_path = f"{settings.s3_prefix}{project_id}/captures/{capture_id}"
         
         directories = [
             f"{capture_path}/",
-            f"{capture_path}/images/",
             f"{capture_path}/videos/"
         ]
         

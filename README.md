@@ -80,11 +80,9 @@ AiBimZ is a cutting-edge platform that revolutionizes construction project monit
    ADMIN_PASSWORD=admin123
    ADMIN_TOKEN=aibimz_admin_token_123456
    
-   # Performance Optimization Settings (optional)
-   UPLOAD_MAX_CONCURRENT_PARTS=10
-   UPLOAD_CHUNK_SIZE_MB=200
-   STITCHING_CPU_THREADS=4
-   UPLOAD_MEMORY_OPT=true
+   # Performance Settings (optional - system auto-optimizes by default)
+   STITCHING_CPU_THREADS=4           # Override automatic CPU thread detection
+   UPLOAD_MAX_CONCURRENT_PARTS=10    # Override automatic concurrent upload optimization
    ```
 5. **Run database migrations:**
 
@@ -164,13 +162,13 @@ The system automatically:
 - Check g++ compiler: `g++ --version` (Ubuntu 9.4.0+ required)
 - Ensure MediaSDK is installed: `dpkg -l | grep MediaSDK`
 - Test SDK executable: `which MediaSDKTest` or `which testSDKDemo`
-- Check system resources: Use the optimization test script `python test_optimizations.py`
+- Monitor system resources: Check logs for automatic resource detection and optimization
 
 **Performance Optimization**:
 - Monitor system resources during stitching operations
 - Adjust `STITCHING_CPU_THREADS` environment variable based on your CPU
 - Enable ultra-streaming for files >5GB with `UPLOAD_ULTRA_THRESHOLD_GB`
-- Use the built-in performance monitoring and logging features
+- Utilize built-in performance monitoring and automatic optimization features
 
 ## 🌐 API Documentation
 
@@ -215,8 +213,7 @@ AIBIMZ-EvrenAI/
 ├── database.py           # Database configuration
 ├── settings.py           # Enhanced application settings with optimization
 ├── tables.py             # SQLAlchemy table definitions with stitching support
-├── optimization_config.py # Performance optimization configurations
-├── test_optimizations.py # Optimization testing and validation
+
 ├── requirements.txt      # Project dependencies
 └── alembic.ini          # Alembic configuration
 ```
@@ -274,8 +271,7 @@ AIBIMZ-EvrenAI/
 - [X] **Performance Optimization & Monitoring**
   - [X] System resource monitoring (CPU, memory, disk)
   - [X] Dynamic thread allocation based on system capabilities
-  - [X] Performance testing and validation suite
-  - [X] Optimization configuration management
+  - [X] Built-in performance optimizations and configurations
   - [X] Real-time performance logging and metrics
 
 ### 🔄 Current Development Focus
@@ -331,20 +327,14 @@ AIBIMZ-EvrenAI/
 5. **Monitor Progress**: Use the stitching endpoints to track video processing status
 6. **API Testing**: Access comprehensive API documentation at `/docs` and `/redoc`
 
-## 🧪 Testing & Optimization
+## 🧪 System Validation
 
-Run the optimization test suite to validate system performance:
+The system includes built-in validation and monitoring capabilities:
 
-```bash
-python test_optimizations.py
-```
-
-This will test:
-- System resource availability (CPU, memory, disk)
-- S3 upload configuration and performance
-- Insta360 SDK installation and functionality
-- Stitching configuration and optimization settings
-- Performance benchmarks and recommendations
+- **Automatic SDK Detection**: System automatically detects and validates Insta360 MediaSDK installation
+- **Resource Monitoring**: Built-in CPU, memory, and disk usage monitoring during operations
+- **Performance Optimization**: Automatic configuration based on system capabilities
+- **Error Handling**: Comprehensive error reporting and logging for troubleshooting
 
 ## 📈 Performance Monitoring
 
@@ -356,22 +346,4 @@ The system includes built-in performance monitoring:
 - **Upload Performance**: Concurrent multipart uploads with progress tracking
 - **System Metrics**: CPU, memory, and disk usage monitoring during operations
 
-## 🛠️ Optimization Configuration
-
-Customize performance settings via environment variables:
-
-```bash
-# Upload Optimization
-UPLOAD_MAX_CONCURRENT_PARTS=10    # Concurrent upload parts
-UPLOAD_CHUNK_SIZE_MB=200          # Chunk size for multipart uploads
-UPLOAD_MEMORY_OPT=true            # Enable memory optimization
-
-# Stitching Optimization  
-STITCHING_CPU_THREADS=4           # CPU threads for stitching
-STITCHING_OUTPUT_WIDTH=1920       # Output video width
-STITCHING_OUTPUT_HEIGHT=960       # Output video height
-STITCHING_BITRATE=12000000        # Video bitrate
-
-# Ultra-streaming for large files
-UPLOAD_ULTRA_THRESHOLD_GB=5.0     # Enable ultra-streaming for files >5GB
-```
+**Note**: The system automatically detects optimal settings based on your hardware. Environment variables allow you to override these automatic optimizations if needed.
