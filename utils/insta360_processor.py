@@ -599,16 +599,18 @@ class OptimizedInsta360Processor:
         cpu_cores = psutil.cpu_count() or 4
         available_memory_gb = psutil.virtual_memory().available / (1024**3)
         
-        # Optimized base processing time per GB (improved from previous estimates)
+        # 🚀 ENHANCED: More generous base processing time per GB for large files
         if cpu_cores >= 8 and available_memory_gb >= 16:
-            base_time_per_gb = 30 * 60  # 30 minutes per GB (powerful system)
+            base_time_per_gb = 45 * 60  # 45 minutes per GB (increased from 30)
         elif cpu_cores >= 4 and available_memory_gb >= 8:
-            base_time_per_gb = 45 * 60  # 45 minutes per GB (medium system)
+            base_time_per_gb = 60 * 60  # 60 minutes per GB (increased from 45)
         else:
-            base_time_per_gb = 60 * 60  # 60 minutes per GB (basic system)
+            base_time_per_gb = 90 * 60  # 90 minutes per GB (increased from 60)
         
         # 🚀 NEW: Adjust for file size efficiency (larger files are more efficient per GB)
-        if total_size_gb > 5.0:
+        if total_size_gb > 10.0:
+            efficiency_factor = 0.7  # 30% faster for very large files
+        elif total_size_gb > 5.0:
             efficiency_factor = 0.8  # 20% faster for very large files
         elif total_size_gb > 2.0:
             efficiency_factor = 0.9  # 10% faster for large files
@@ -618,25 +620,39 @@ class OptimizedInsta360Processor:
         # Calculate optimized timeout
         base_timeout = int(total_size_gb * base_time_per_gb * efficiency_factor)
         
-        # 🚀 NEW: Adaptive buffer based on file size
-        if total_size_gb > 8.0:
-            buffer_factor = 2.5  # Larger buffer for very large files
+        # 🚀 ENHANCED: More generous buffer for large files
+        if total_size_gb > 15.0:
+            buffer_factor = 3.5  # Very large buffer for very large files
+        elif total_size_gb > 8.0:
+            buffer_factor = 3.0  # Larger buffer for very large files
         elif total_size_gb > 4.0:
-            buffer_factor = 2.0  # Medium buffer for large files
+            buffer_factor = 2.5  # Medium buffer for large files
         else:
-            buffer_factor = 1.8  # Standard buffer
+            buffer_factor = 2.0  # Standard buffer
         
         timeout_seconds = int(base_timeout * buffer_factor)
         
-        # Enhanced bounds: minimum 20 minutes, maximum 12 hours
-        final_timeout = max(1200, min(timeout_seconds, 43200))
+        # 🚀 ENHANCED: Much more generous bounds for large files
+        # Use settings for maximum timeout control
+        max_timeout_hours = settings.max_stitching_timeout_hours
+        if total_size_gb > 10.0:
+            max_timeout = max_timeout_hours * 3600  # Use configured maximum
+        elif total_size_gb > 5.0:
+            max_timeout = min(36 * 3600, max_timeout_hours * 3600)  # 36 hours or configured max
+        elif total_size_gb > 2.0:
+            max_timeout = min(24 * 3600, max_timeout_hours * 3600)  # 24 hours or configured max
+        else:
+            max_timeout = min(12 * 3600, max_timeout_hours * 3600)  # 12 hours or configured max
         
-        logger.info(f"🕐 SMART TIMEOUT CALCULATION:")
+        final_timeout = max(1800, min(timeout_seconds, max_timeout))  # Minimum 30 minutes
+        
+        logger.info(f"🕐 ENHANCED SMART TIMEOUT CALCULATION:")
         logger.info(f"   File size: {total_size_gb:.1f}GB")
         logger.info(f"   System: {cpu_cores} cores, {available_memory_gb:.1f}GB RAM")
         logger.info(f"   Base time: {base_time_per_gb/60:.0f} min/GB")
         logger.info(f"   Efficiency: {efficiency_factor:.1f}x")
         logger.info(f"   Buffer: {buffer_factor:.1f}x")
+        logger.info(f"   Max timeout: {max_timeout/3600:.1f} hours")
         logger.info(f"   Final timeout: {final_timeout/3600:.1f} hours")
         
         return final_timeout
@@ -1075,6 +1091,27 @@ class OptimizedInsta360Processor:
                         silence_timeout = min(600, smart_timeout // 10)  # 10% of total or 10 minutes max
                         early_completion_check_interval = 30  # Check every 30 seconds for early completion
                         
+                        # 🚀 ENHANCED: Disable early completion for large files and increase silence timeout
+                        if settings.enable_large_file_mode:
+                            if total_size_gb > 5.0 and settings.disable_early_completion_large_files:
+                                # For large files, disable early completion and increase silence timeout
+                                silence_timeout = min(1800, int(smart_timeout * settings.silence_timeout_multiplier))
+                                early_completion_check_interval = 0  # Disable early completion checks
+                                logger.info(f"🚀 LARGE FILE MODE: Early completion disabled, silence timeout {silence_timeout}s")
+                            elif total_size_gb > 2.0:
+                                # For medium files, reduce early completion frequency
+                                silence_timeout = min(1200, int(smart_timeout * settings.silence_timeout_multiplier))
+                                early_completion_check_interval = 60  # Check every 60 seconds
+                                logger.info(f"🚀 MEDIUM FILE MODE: Reduced early completion, silence timeout {silence_timeout}s")
+                            else:
+                                # Default behavior for smaller files
+                                silence_timeout = min(600, int(smart_timeout * settings.silence_timeout_multiplier))
+                                early_completion_check_interval = 30  # Check every 30 seconds
+                        else:
+                            # Legacy behavior if large file mode is disabled
+                            silence_timeout = min(600, smart_timeout // 10)
+                            early_completion_check_interval = 30
+                        
                         logger.info(f"🕐 OPTIMIZED TIMEOUTS: Overall={smart_timeout}s, Silence={silence_timeout}s")
                         
                         while True:
@@ -1140,8 +1177,8 @@ class OptimizedInsta360Processor:
                                 except Exception as read_error:
                                     logger.warning(f"Error reading output: {read_error}")
                             
-                            # 🚀 NEW: Early completion check
-                            if check_counter % (early_completion_check_interval // 2) == 0:  # Every 30 seconds
+                            # 🚀 ENHANCED: Early completion check (disabled for large files)
+                            if early_completion_check_interval > 0 and check_counter % (early_completion_check_interval // 2) == 0:
                                 if await self.check_early_completion(output_path):
                                     logger.info("🎉 EARLY COMPLETION: Terminating process gracefully")
                                     process.terminate()

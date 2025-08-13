@@ -104,6 +104,73 @@ def get_stitched_videos(
         logger.error(f"Error getting stitched videos for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to get stitched videos: {str(e)}")
 
+# ============ URL REFRESH ENDPOINT ============
+
+@router.post("/{capture_id}/refresh-urls")
+def refresh_stitched_video_urls(
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Refresh S3 URLs for stitched videos to fix expired pre-signed URLs."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} refreshing URLs for capture {capture_id}")
+    
+    try:
+        # Verify capture exists
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            raise HTTPException(status_code=404, detail="Capture not found")
+        
+        # Get all stitched videos for this capture
+        stitched_videos = db.query(StitchedVideo).filter(
+            StitchedVideo.capture_id == capture_id
+        ).all()
+        
+        if not stitched_videos:
+            raise HTTPException(status_code=404, detail="No stitched videos found for this capture")
+        
+        # Refresh URLs for each video
+        refreshed_videos = []
+        from utils.s3_helpers import enhanced_s3_manager as s3_manager
+        
+        for video in stitched_videos:
+            try:
+                # Generate new direct URL (not pre-signed)
+                new_url = s3_manager.get_public_url(video.s3_key, "video/mp4")
+                
+                # Update the video record
+                video.s3_url = new_url
+                refreshed_videos.append({
+                    "id": video.id,
+                    "file_name": video.file_name,
+                    "old_url": video.s3_url,
+                    "new_url": new_url
+                })
+                
+                logger.info(f"✅ Refreshed URL for video {video.id}: {video.file_name}")
+                
+            except Exception as e:
+                logger.error(f"❌ Failed to refresh URL for video {video.id}: {str(e)}")
+                continue
+        
+        # Commit all changes
+        db.commit()
+        
+        logger.info(f"✅ Refreshed {len(refreshed_videos)} video URLs for capture {capture_id}")
+        
+        return {
+            "success": True,
+            "message": f"Refreshed {len(refreshed_videos)} video URLs",
+            "refreshed_videos": refreshed_videos
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error refreshing URLs for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to refresh URLs: {str(e)}")
+
 # ============ BACKGROUND STITCHING FUNCTIONS ============
 
 # stitching.py - JUST REPLACE your background functions with these corrected versions

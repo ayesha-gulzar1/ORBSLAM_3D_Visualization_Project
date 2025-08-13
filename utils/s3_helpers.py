@@ -36,8 +36,8 @@ class EnhancedS3Manager:
                 # Enable TCP keepalive
                 tcp_keepalive=True,
                 # Optimize timeouts for large files
-                connect_timeout=60,
-                read_timeout=900,  # 15 minutes for large chunks
+                connect_timeout=120,  # Increased from 60
+                read_timeout=1800,  # 30 minutes for large chunks (increased from 15)
             )
         )
         self.bucket_name = settings.s3_bucket_name
@@ -708,12 +708,17 @@ class EnhancedS3Manager:
         """Generate a direct public URL for file access with CORS support for video files."""
         base_url = f"https://{self.bucket_name}.s3.{settings.aws_region}.amazonaws.com/{s3_key}"
         
+        # 🔧 FIXED: Use direct URLs for all files to prevent expiration issues
+        # Pre-signed URLs expire and cause frontend loading errors
+        return base_url
+        
+        # OLD CODE (causing expiration issues):
         # For video files, use presigned URL to avoid CORB issues
-        if content_type and content_type.startswith('video/'):
-            return self.generate_presigned_url(s3_key, expires_in=86400, content_type=content_type) or base_url
+        # if content_type and content_type.startswith('video/'):
+        #     return self.generate_presigned_url(s3_key, expires_in=86400, content_type=content_type) or base_url
         
         # For images, use direct URL (no CORB issues)
-        return base_url
+        # return base_url
 
     def generate_presigned_url(self, s3_key: str, expires_in: int = 86400, content_type: str = None) -> Optional[str]:
         """Generate a presigned URL for file viewing with CORS support for video files."""
@@ -1645,6 +1650,48 @@ class EnhancedS3Manager:
                 
         except Exception as e:
             logger.error(f"Error downloading S3 file {s3_key} to {local_path}: {str(e)}")
+            return False
+
+    def configure_bucket_cors(self):
+        """Configure S3 bucket CORS settings for video playback."""
+        try:
+            cors_configuration = {
+                'CORSRules': [
+                    {
+                        'AllowedHeaders': ['*'],
+                        'AllowedMethods': ['GET', 'HEAD'],
+                        'AllowedOrigins': ['*'],  # In production, specify your domain
+                        'ExposeHeaders': ['ETag', 'Content-Length', 'Content-Type'],
+                        'MaxAgeSeconds': 86400
+                    }
+                ]
+            }
+            
+            self.s3_client.put_bucket_cors(
+                Bucket=self.bucket_name,
+                CORSConfiguration=cors_configuration
+            )
+            logger.info(f"✅ S3 bucket CORS configured for {self.bucket_name}")
+            return True
+        except Exception as e:
+            logger.error(f"❌ Failed to configure S3 bucket CORS: {str(e)}")
+            return False
+
+    def check_bucket_cors(self):
+        """Check if S3 bucket has proper CORS configuration."""
+        try:
+            response = self.s3_client.get_bucket_cors(Bucket=self.bucket_name)
+            cors_rules = response.get('CORSRules', [])
+            
+            for rule in cors_rules:
+                if '*' in rule.get('AllowedOrigins', []) and 'GET' in rule.get('AllowedMethods', []):
+                    logger.info(f"✅ S3 bucket CORS properly configured")
+                    return True
+            
+            logger.warning(f"⚠️ S3 bucket CORS may need configuration")
+            return False
+        except Exception as e:
+            logger.warning(f"⚠️ Could not check S3 bucket CORS: {str(e)}")
             return False
 
 # Create enhanced global instance

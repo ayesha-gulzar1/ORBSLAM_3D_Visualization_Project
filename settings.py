@@ -29,13 +29,19 @@ class Settings(BaseSettings):
     
     # 🚀 OPTIMIZED: Enhanced file upload settings for large INSV files
     max_file_size: int = 15_000_000_000  # Increased to 15GB for very large INSV files
-    upload_timeout_minutes: int = 180    # 3 hours timeout for ultra-large files
+    upload_timeout_minutes: int = 360    # 6 hours timeout for ultra-large files (increased from 3)
     chunk_size_mb: int = 200             # Increased to 200MB chunks for better performance
     
     # 🚀 NEW: Advanced upload optimization settings
     enable_ultra_streaming: bool = True   # Enable ultra-streaming for >5GB files
     max_concurrent_uploads: int = 3       # Maximum concurrent upload jobs
     upload_memory_optimization: bool = True  # Enable memory-optimized uploads
+    
+    # 🚀 NEW: Large file timeout control settings
+    disable_early_completion_large_files: bool = True  # Disable early completion for files >5GB
+    max_stitching_timeout_hours: int = 48  # Maximum stitching timeout in hours
+    silence_timeout_multiplier: float = 0.2  # Silence timeout as fraction of total timeout
+    enable_large_file_mode: bool = True  # Enable special handling for large files
     
     
     insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
