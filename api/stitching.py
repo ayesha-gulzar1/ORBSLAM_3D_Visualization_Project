@@ -73,6 +73,33 @@ def get_stitching_status(
         logger.error(f"Error getting stitching status for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to get stitching status: {str(e)}")
 
+@router.get("/{capture_id}/progress-debug")
+def get_progress_debug_info(
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Debug endpoint to show current progress status."""
+    try:
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            raise HTTPException(status_code=404, detail="Capture not found")
+        
+        return {
+            "capture_id": capture_id,
+            "current_progress": capture.stitching_progress or 0,
+            "current_status": capture.stitching_status or 'pending',
+            "explanation": {
+                "progress": "Real-time progress from Insta360 SDK (0-100%)",
+                "status": "Current processing status",
+                "note": "Progress updates in real-time as SDK reports"
+            }
+        }
+        
+    except Exception as e:
+        logger.error(f"Error getting progress debug info for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to get progress debug info: {str(e)}")
+
 # ============ STITCHED VIDEOS ENDPOINTS ============
 
 @router.get("/{capture_id}/videos", response_model=List[StitchedVideoResponse])
@@ -190,7 +217,7 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
         
         # Update progress - download complete
         from utils.insta360_processor import progress_monitor
-        await progress_monitor.update_capture_progress(capture_id, 15, "processing")
+        await progress_monitor.update_capture_progress(capture_id, 0, "processing")
         
         # Generate output path
         output_filename = f"stitched_video_{capture_id}_{int(time.time())}.mp4"
@@ -205,8 +232,8 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
             'enable_stitchfusion': True
         }
         
-        # Update progress - starting stitching
-        await progress_monitor.update_capture_progress(capture_id, 20, "processing")
+        # Update progress - starting stitching (will be updated by real-time progress)
+        # await progress_monitor.update_capture_progress(capture_id, 20, "processing")
         
         # 🔧 CORRECTED: Use the fixed stitching method
         stitch_result = await insta360_processor.stitch_videos(
@@ -217,8 +244,8 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
         )
         
         if stitch_result['success']:
-            # Update progress - stitching complete, starting upload
-            await progress_monitor.update_capture_progress(capture_id, 95, "processing")
+            # Update progress - stitching complete, starting upload (real-time progress will handle this)
+            # await progress_monitor.update_capture_progress(capture_id, 95, "processing")
             
             # 🔧 CORRECTED: Use the fixed upload method
             upload_result = await insta360_processor.upload_stitched_video(

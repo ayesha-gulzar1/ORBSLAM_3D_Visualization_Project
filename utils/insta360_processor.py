@@ -128,16 +128,25 @@ class ProgressMonitor:
             db = next(get_db())
             capture = db.query(Capture).filter(Capture.id == capture_id).first()
             if capture:
+                old_progress = capture.stitching_progress or 0
                 capture.stitching_progress = progress
                 if status:
                     capture.stitching_status = status
                 db.commit()
-                logger.info(f"📊 PROGRESS UPDATE: Capture {capture_id} = {progress}%")
+                logger.info(f"📊 PROGRESS UPDATE: Capture {capture_id} = {old_progress}% → {progress}%")
         except Exception as e:
             logger.error(f"❌ PROGRESS UPDATE FAILED: Capture {capture_id} - {str(e)}")
         finally:
             if db:
                 db.close()
+    
+    def get_progress_info(self, progress: int) -> dict:
+        """Get current progress information for debugging."""
+        return {
+            "progress": progress,
+            "description": "Real-time progress from Insta360 SDK",
+            "range": "0-100%"
+        }
 
 # Initialize progress monitor
 progress_monitor = ProgressMonitor()
@@ -1034,10 +1043,9 @@ class OptimizedInsta360Processor:
                     logger.info(f"   Resolution: {config_to_try['output_width']}x{config_to_try['output_height']}")
                     logger.info(f"   Threads: {config_to_try.get('threads', 'default')}")
                     
-                    # Update progress
+                    # Update progress - start at 0% for real-time tracking
                     if capture_id:
-                        base_progress = 15 + ((attempt - 1) * 25)
-                        await progress_monitor.update_capture_progress(capture_id, base_progress, "processing")
+                        await progress_monitor.update_capture_progress(capture_id, 0, "processing")
                     
                     # Build optimized command
                     cmd_args = self._build_stitch_command(input_paths, output_path, config_to_try)
@@ -1085,6 +1093,7 @@ class OptimizedInsta360Processor:
                         start_monitor = time.time()
                         last_output_time = start_monitor
                         last_progress_value = 0
+                        last_mapped_progress = 0  # Track last mapped progress to prevent backwards movement
                         check_counter = 0
                         
                         # 🚀 NEW: Adaptive timeouts
@@ -1159,13 +1168,17 @@ class OptimizedInsta360Processor:
                                             current_progress = progress_monitor.extract_progress(output.strip())
                                             if current_progress is not None and current_progress != last_progress_value:
                                                 last_progress_value = current_progress
-                                                logger.info(f"🔄 OPTIMIZED PROGRESS: {current_progress}%")
+                                                logger.info(f"🔄 REAL-TIME PROGRESS: {current_progress}%")
                                                 
-                                                # Update database progress
-                                                if capture_id and current_progress % 15 == 0:  # Every 15%
-                                                    base_progress = 15 + ((attempt - 1) * 25)
-                                                    new_progress = min(base_progress + (current_progress * 0.7), 95)
-                                                    await progress_monitor.update_capture_progress(capture_id, int(new_progress))
+                                                # Update database with exact SDK progress - no mapping
+                                                if capture_id:
+                                                    # Ensure progress doesn't go backwards
+                                                    current_progress = max(current_progress, last_mapped_progress if 'last_mapped_progress' in locals() else 0)
+                                                    last_mapped_progress = current_progress
+                                                    
+                                                    # Update immediately for real-time experience
+                                                    await progress_monitor.update_capture_progress(capture_id, current_progress)
+                                                    logger.info(f"📊 CLIENT PROGRESS: {current_progress}% (Real-time)")
                                     
                                     # Check stderr
                                     if select.select([process.stderr], [], [], 0)[0]:
