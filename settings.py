@@ -34,8 +34,13 @@ class Settings(BaseSettings):
     
     # 🚀 NEW: Advanced upload optimization settings
     enable_ultra_streaming: bool = True   # Enable ultra-streaming for >5GB files
-    max_concurrent_uploads: int = 3       # Maximum concurrent upload jobs
+    max_concurrent_uploads: int = 6       # 🚀 FUTURE-PROOF: Increased from 3 to 6 for better scalability
     upload_memory_optimization: bool = True  # Enable memory-optimized uploads
+    
+    # 🚀 FUTURE-PROOF: Dynamic stitching concurrency settings
+    enable_dynamic_stitching_concurrency: bool = True  # Enable dynamic concurrency based on system resources
+    max_stitching_concurrency: int = 8    # Maximum concurrent stitching jobs (configurable)
+    min_stitching_concurrency: int = 1    # Minimum concurrent stitching jobs
     
     # 🚀 NEW: Large file timeout control settings
     disable_early_completion_large_files: bool = True  # Disable early completion for files >5GB

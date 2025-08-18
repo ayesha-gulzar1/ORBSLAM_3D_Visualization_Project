@@ -700,15 +700,15 @@ def complete_capture_workflow(
         logger.error(f"Error completing workflow for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to complete workflow: {str(e)}")
 
-@router.get("/floor-plan/{floor_plan_id}", response_model=Optional[CaptureResponse])
-def get_capture_by_floor_plan(
+@router.get("/floor-plan/{floor_plan_id}", response_model=List[CaptureResponse])
+def get_captures_by_floor_plan(
     floor_plan_id: int,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Get the capture associated with a specific floor plan ID, or null if no capture exists."""
+    """Get all captures associated with a specific floor plan ID."""
     user_id = current_user.get('user_id')
-    logger.info(f"User {user_id} requesting capture for floor plan {floor_plan_id}")
+    logger.info(f"User {user_id} requesting captures for floor plan {floor_plan_id}")
     
     try:
         # Verify floor plan exists first
@@ -717,18 +717,18 @@ def get_capture_by_floor_plan(
             logger.warning(f"Floor plan {floor_plan_id} not found")
             raise HTTPException(status_code=404, detail="Floor plan not found")
         
-        # Find capture associated with this floor plan
-        capture = db.query(Capture).filter(Capture.floor_plan_id == floor_plan_id).first()
+        # Find all captures associated with this floor plan
+        captures = db.query(Capture).filter(Capture.floor_plan_id == floor_plan_id).all()
         
-        if capture:
-            logger.info(f"Found capture {capture.id} ('{capture.name}') associated with floor plan {floor_plan_id}")
-            return capture
+        if captures:
+            logger.info(f"Found {len(captures)} captures associated with floor plan {floor_plan_id}")
+            return captures
         else:
-            logger.info(f"No capture found associated with floor plan {floor_plan_id}")
-            return None
+            logger.info(f"No captures found associated with floor plan {floor_plan_id}")
+            return []
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error retrieving capture for floor plan {floor_plan_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve capture: {str(e)}")
+        logger.error(f"Error retrieving captures for floor plan {floor_plan_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve captures: {str(e)}")

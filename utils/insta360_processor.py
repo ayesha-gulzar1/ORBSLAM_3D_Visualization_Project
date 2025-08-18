@@ -165,12 +165,14 @@ class OptimizedInsta360Processor:
         
         # Track active stitching jobs
         self.active_jobs = set()
-        self.max_concurrent_jobs = 2
         
         # 🚀 OPTIMIZED: Enhanced performance optimization settings
         self.cpu_cores = psutil.cpu_count() or 4
         self.total_memory_gb = psutil.virtual_memory().total / (1024**3)
         self.optimal_threads = self._calculate_optimal_threads()
+        
+        # 🚀 FUTURE-PROOF: Dynamic concurrency based on system resources
+        self.max_concurrent_jobs = self._calculate_optimal_concurrent_jobs()
         
         # 🚀 NEW: Memory management settings
         self.memory_threshold_gb = max(2.0, self.total_memory_gb * 0.15)  # Reserve 15% of RAM for stitching
@@ -180,6 +182,7 @@ class OptimizedInsta360Processor:
         self._verify_sdk_installation()
         
         logger.info(f"🚀 OPTIMIZED PROCESSOR INITIALIZED: {self.cpu_cores} cores, {self.total_memory_gb:.1f}GB RAM, using {self.optimal_threads} threads")
+        logger.info(f"🚀 FUTURE-PROOF CONCURRENCY: {self.max_concurrent_jobs} concurrent stitching jobs enabled")
     
     def _calculate_optimal_threads(self) -> int:
         """🚀 NEW: Calculate optimal thread count based on system resources and workload."""
@@ -199,6 +202,29 @@ class OptimizedInsta360Processor:
         
         # Bounds: minimum 2, maximum 12
         return max(2, min(optimal, 12))
+
+    def _calculate_optimal_concurrent_jobs(self) -> int:
+        """🚀 FUTURE-PROOF: Calculate optimal concurrent stitching jobs based on system resources."""
+        # Check if dynamic concurrency is enabled
+        if not settings.enable_dynamic_stitching_concurrency:
+            return 2  # Fallback to original setting
+        
+        # Base concurrent jobs
+        base_jobs = max(1, min(4, self.cpu_cores // 2)) # Leave 1 job for system
+        
+        # 🚀 NEW: Adjust based on available memory
+        memory_factor = 1.0
+        if self.total_memory_gb >= 64:
+            memory_factor = 2.0 # More jobs for high-memory systems
+        elif self.total_memory_gb >= 32:
+            memory_factor = 1.5 # Slightly more jobs for medium-memory systems
+        elif self.total_memory_gb < 16:
+            memory_factor = 0.8 # Fewer jobs for low-memory systems
+        
+        optimal = int(base_jobs * memory_factor)
+        
+        # 🚀 FUTURE-PROOF: Use configurable bounds from settings
+        return max(settings.min_stitching_concurrency, min(optimal, settings.max_stitching_concurrency))
     
     def _verify_sdk_installation(self):
         """🔧 LINUX ONLY: SDK detection and validation."""
