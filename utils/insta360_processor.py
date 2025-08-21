@@ -271,7 +271,7 @@ class OptimizedInsta360Processor:
             if sdk_executable:
                 logger.info(f"✅ Insta360 SDK ready: {self.sdk_executable}")
                 # Test SDK with version command
-                self._test_sdk_executable()
+                # self._test_sdk_executable()
             else:
                 logger.error("❌ No suitable SDK executable found")
                 

@@ -1,5 +1,7 @@
+# --- START OF FILE settings.py (Corrected Version) ---
+
 from pydantic_settings import BaseSettings
-from typing import Optional
+from typing import Optional, List
 from dotenv import load_dotenv
 import os
 import platform
@@ -7,176 +9,168 @@ import platform
 load_dotenv()
 
 class Settings(BaseSettings):
-    # Database settings with type annotations - values will come from .env
-    db_driver: str = "postgresql"  # Default fallback
+    # Database settings
+    db_driver: str = "postgresql"
     db_instance: str
     db_user: str
     db_password: str
     db_database: str
 
-    # Fixed admin credentials
-    admin_email: str = "admin123@gmail.com"  # Change this to your desired email
-    admin_password: str = "admin123"  # Change this to your desired password
-    admin_token: str = "aibimz_admin_token_123456"  # Change this to your desired token
+    # Admin credentials
+    admin_email: str = "admin123@gmail.com"
+    admin_password: str = "admin123"
+    admin_token: str = "aibimz_admin_token_123456"
 
     # AWS S3 Configuration
     aws_access_key_id: str
     aws_secret_access_key: str
-    aws_region: str = "us-east-1"  # Default to us-east-1
+    aws_region: str = "us-east-1"
     s3_bucket_name: str
-    s3_prefix: str = "myprojects/"  # Default prefix for project files
-    max_upload_workers: int = 4  # Default number of concurrent upload workers
-    
-    # 🚀 OPTIMIZED: Enhanced file upload settings for large INSV files
-    max_file_size: int = 15_000_000_000  # Increased to 15GB for very large INSV files
-    upload_timeout_minutes: int = 360    # 6 hours timeout for ultra-large files (increased from 3)
-    chunk_size_mb: int = 200             # Increased to 200MB chunks for better performance
-    
-    # 🚀 NEW: Advanced upload optimization settings
-    enable_ultra_streaming: bool = True   # Enable ultra-streaming for >5GB files
-    max_concurrent_uploads: int = 6       # 🚀 FUTURE-PROOF: Increased from 3 to 6 for better scalability
-    upload_memory_optimization: bool = True  # Enable memory-optimized uploads
-    
-    # 🚀 FUTURE-PROOF: Dynamic stitching concurrency settings
-    enable_dynamic_stitching_concurrency: bool = True  # Enable dynamic concurrency based on system resources
-    max_stitching_concurrency: int = 8    # Maximum concurrent stitching jobs (configurable)
-    min_stitching_concurrency: int = 1    # Minimum concurrent stitching jobs
-    
-    # 🚀 NEW: Large file timeout control settings
-    disable_early_completion_large_files: bool = True  # Disable early completion for files >5GB
-    max_stitching_timeout_hours: int = 48  # Maximum stitching timeout in hours
-    silence_timeout_multiplier: float = 0.2  # Silence timeout as fraction of total timeout
-    enable_large_file_mode: bool = True  # Enable special handling for large files
-    
-    
-    insta360_photo_extensions: list[str] = [".insp"]  # Insta360 photo files
-    insta360_video_extensions: list[str] = [".insv"]  # Insta360 video files
-   
-    # 🔧 ENHANCED: Dynamic SDK path selection based on OS and installation
-    insta360_sdk_path: str = None  # Will be set dynamically based on OS
-    insta360_temp_dir: Optional[str] = None  # Custom temp directory for processing
-    
+    s3_prefix: str = "myprojects/"
+    max_upload_workers: int = 4
+
+    # File upload settings
+    max_file_size: int = 15_000_000_000
+    upload_timeout_minutes: int = 360
+    chunk_size_mb: int = 200
+    enable_ultra_streaming: bool = True
+    max_concurrent_uploads: int = 6
+    upload_memory_optimization: bool = True
+
+    # Stitching settings
+    enable_dynamic_stitching_concurrency: bool = True
+    max_stitching_concurrency: int = 8
+    min_stitching_concurrency: int = 1
+    disable_early_completion_large_files: bool = True
+    max_stitching_timeout_hours: int = 48
+    silence_timeout_multiplier: float = 0.2
+    enable_large_file_mode: bool = True
+
+    # File extensions
+    insta360_photo_extensions: List[str] = [".insp"]
+    insta360_video_extensions: List[str] = [".insv"]
+
+    # Insta360 SDK settings
+    insta360_sdk_path: Optional[str] = None
+    insta360_temp_dir: Optional[str] = None
+
+    # ===================================================================
+    # 🔧 FIX: DECLARE ORB-SLAM3 FIELDS HERE
+    # This is the section that was missing from your file.
+    # ===================================================================
+    orbslam_base_path: Optional[str] = None
+    environment: str = "local_dev"
+    orbslam_vocabulary: Optional[str] = None
+    orbslam_config: Optional[str] = None
+    orbslam_executable: Optional[str] = None
+    orbslam_convert_script: Optional[str] = None
+    orbslam_available: bool = False
+    # ===================================================================
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        # Set SDK path based on OS detection
+        # These methods will now correctly set the DECLARED fields above
         self._set_sdk_path()
-    
+        self._setup_orbslam_paths()
+
     def _set_sdk_path(self):
-        """Dynamically set SDK path based on operating system and installation."""
+        """Dynamically set SDK path based on operating system."""
         current_os = platform.system().lower()
         
         if current_os == "linux":
-            # 🔧 LINUX SDK: Enhanced path detection for system-installed MediaSDK
-            
-            # Priority 1: Check for system-installed MediaSDK executables
             system_executables = [
-                "/usr/bin/MediaSDKTest",
-                "/usr/local/bin/MediaSDKTest", 
-                "/usr/bin/stitcherSDKTest",
-                "/usr/local/bin/stitcherSDKTest"
+                "/usr/bin/MediaSDKTest", "/usr/local/bin/MediaSDKTest", 
+                "/usr/bin/stitcherSDKTest", "/usr/local/bin/stitcherSDKTest"
             ]
             
             for exe_path in system_executables:
                 if os.path.exists(exe_path) and os.access(exe_path, os.X_OK):
-                    self.insta360_sdk_path = os.path.dirname(exe_path)  # /usr/bin or /usr/local/bin
+                    self.insta360_sdk_path = os.path.dirname(exe_path)
                     break
             else:
-                # Priority 2: Check project directory structure
-                project_paths = [
-                    "linux-sdk/MediaSDK/bin",
-                    "linux-sdk/MediaSDK", 
-                    "linux-sdk"
-                ]
-                
+                project_paths = ["linux-sdk/MediaSDK/bin", "linux-sdk/MediaSDK", "linux-sdk"]
                 for path in project_paths:
                     full_path = os.path.join(os.getcwd(), path)
                     if os.path.exists(full_path):
                         self.insta360_sdk_path = "linux-sdk"
                         break
                 else:
-                    # Fallback
                     self.insta360_sdk_path = "linux-sdk"
         else:
-            # For other OS (like macOS, Windows), use fallback
             self.insta360_sdk_path = "sdk"
         
-        # Log the detected OS and SDK path with improved error handling
         try:
             from utils.logger import logger
             logger.info(f"🔧 DETECTED OS: {current_os}")
             logger.info(f"🔧 USING SDK PATH: {self.insta360_sdk_path}")
         except ImportError:
             print(f"🔧 DETECTED OS: {current_os}, using SDK path: {self.insta360_sdk_path}")
-  
-    def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
-        """
-        Check if a file extension is supported and return the file category.
-        ONLY INSTA360 FILES (.insp and .insv) ARE ALLOWED.
+
+    def _setup_orbslam_paths(self):
+        """Setup ORB-SLAM3 paths based on environment detection."""
+        current_user = os.environ.get('USER', '')
+        hostname = platform.node()
         
-        Returns:
-            tuple: (is_supported: bool, category: str)
-                   category can be: 'insta360_photo', 'insta360_video'
-        """
+        if current_user == 'ubuntu' or 'ip-' in hostname:
+            self.environment = "ubuntu_server"
+            self.orbslam_base_path = "/home/ubuntu/my-project/dependencies/ORB_SLAM3"
+        else:
+            self.environment = "local_dev"
+            self.orbslam_base_path = None
+        
+        if self.orbslam_base_path and os.path.exists(self.orbslam_base_path):
+            self.orbslam_vocabulary = f"{self.orbslam_base_path}/Vocabulary/ORBvoc.txt"
+            self.orbslam_config = f"{self.orbslam_base_path}/Insta360_X3_fisheye.yaml"
+            self.orbslam_executable = f"{self.orbslam_base_path}/Examples/Monocular/mono_euroc"
+            self.orbslam_convert_script = f"{self.orbslam_base_path}/convert_trajectory.py"
+            self.orbslam_available = True
+        else:
+            self.orbslam_vocabulary = None
+            self.orbslam_config = None
+            self.orbslam_executable = None
+            self.orbslam_convert_script = None
+            self.orbslam_available = False
+        
+        print(f"🔧 Environment detected: {self.environment}")
+        print(f"🔧 ORB-SLAM3 available: {self.orbslam_available}")
+        if self.orbslam_available:
+            print(f"🔧 ORB-SLAM3 path: {self.orbslam_base_path}")
+        else:
+            print(f"⚠️  ORB-SLAM3 not available on this environment")
+
+    def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
+        """Check if a file extension is supported."""
         if not filename:
             return False, ""
-            
-        extension = filename.lower().split('.')[-1] if '.' in filename else ""
-        
-        if f".{extension}" in self.insta360_photo_extensions:
+        extension = f".{filename.lower().split('.')[-1]}" if '.' in filename else ""
+        if extension in self.insta360_photo_extensions:
             return True, "insta360_photo"
-        elif f".{extension}" in self.insta360_video_extensions:
+        elif extension in self.insta360_video_extensions:
             return True, "insta360_video"
         else:
             return False, ""
-    
+
     def get_sdk_bin_path(self) -> str:
-        """
-        🔧 ENHANCED: Get the SDK bin directory path with system-installed SDK support
-        
-        For system-installed MediaSDK: Returns the directory containing the executable
-        For project SDK: Returns the traditional MediaSDK/bin structure
-        """
-        
-        # 🔧 Handle system-installed SDK (like /usr/bin/MediaSDKTest)
+        """Get the SDK bin directory path."""
         if os.path.isabs(self.insta360_sdk_path):
-            # System installation - the path IS the bin directory
             return self.insta360_sdk_path
         else:
-            # Project installation - look for MediaSDK/bin structure
-            current_dir = os.getcwd()
-            bin_path = os.path.join(current_dir, self.insta360_sdk_path, "MediaSDK", "bin")
-            bin_path = os.path.normpath(bin_path)
-            return bin_path
-    
+            return os.path.normpath(os.path.join(os.getcwd(), self.insta360_sdk_path, "MediaSDK", "bin"))
+
     def get_sdk_lib_path(self) -> str:
-        """
-        🔧 NEW: Get the SDK library directory path
-        
-        For system-installed MediaSDK: Returns /usr/lib
-        For project SDK: Returns the MediaSDK directory  
-        """
+        """Get the SDK library directory path."""
         if os.path.isabs(self.insta360_sdk_path):
-            # System installation - libraries are in /usr/lib
             return "/usr/lib"
         else:
-            # Project installation
-            current_dir = os.getcwd()
-            lib_path = os.path.join(current_dir, self.insta360_sdk_path, "MediaSDK")
-            return os.path.normpath(lib_path)
-    
+            return os.path.normpath(os.path.join(os.getcwd(), self.insta360_sdk_path, "MediaSDK"))
+
     def get_temp_dir(self) -> str:
-        """Get the temporary directory for processing"""
-        if self.insta360_temp_dir:
-            temp_path = self.insta360_temp_dir
-        else:
-            import tempfile
-            temp_path = tempfile.gettempdir()
-        
-        # Create insta360_processing subdirectory
+        """Get the temporary directory for processing."""
+        temp_path = self.insta360_temp_dir or __import__('tempfile').gettempdir()
         insta360_temp = os.path.join(temp_path, "insta360_processing")
         os.makedirs(insta360_temp, exist_ok=True)
         return insta360_temp
-    
+
     @property
     def database_url(self) -> str:
         """Constructs and returns the database URL."""

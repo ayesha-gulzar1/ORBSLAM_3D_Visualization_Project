@@ -67,7 +67,7 @@ class Capture(Base):
     raw_video_s3_key_lens2 = Column(String, nullable=True)  # Raw video lens 2
     processed_path_s3_key = Column(String, nullable=True)  # Final processed path JSON
 
-    # 🔧 NEW: Stitching-related fields
+    # 🔧 Stitching-related fields
     stitching_status = Column(String, default='pending')  # pending, ready, processing, complete, failed
     stitching_progress = Column(Integer, default=0)  # 0-100 progress percentage
     stitching_started_at = Column(DateTime(timezone=True), nullable=True)
@@ -75,6 +75,17 @@ class Capture(Base):
     stitching_error = Column(Text, nullable=True)  # Error message if stitching failed
     video_count = Column(Integer, default=0)  # Number of .insv files uploaded
     auto_stitch_enabled = Column(Boolean, default=True)  # Whether auto-stitching is enabled
+
+    # 🎥 NEW: ORB-SLAM3 processing fields
+    orbslam_status = Column(String, default='pending')  # pending, processing, completed, failed
+    orbslam_started_at = Column(DateTime(timezone=True), nullable=True)  # When ORB-SLAM3 started
+    orbslam_completed_at = Column(DateTime(timezone=True), nullable=True)  # When ORB-SLAM3 completed
+    orbslam_trajectory = Column(Text, nullable=True)  # JSON string of trajectory data
+    orbslam_keyframes = Column(Integer, default=0)  # Number of keyframes detected
+    orbslam_error = Column(Text, nullable=True)  # Error message if ORB-SLAM3 failed
+    orbslam_processing_time = Column(Float, nullable=True)  # Processing time in seconds
+    front_lens_video_s3_key = Column(String, nullable=True)  # S3 key of front lens video used
+    orbslam_floor_plan_trajectory = Column(Text, nullable=True)
 
 class StitchedVideo(Base):
     __tablename__ = "stitched_videos"
@@ -107,16 +118,26 @@ class StitchedVideo(Base):
     thumbnail_s3_key = Column(String, nullable=True)  # Thumbnail image S3 key
     thumbnail_s3_url = Column(String, nullable=True)  # Thumbnail image URL
 
+
+
 class ProjectFile(Base):
     __tablename__ = "project_files"
-
+    
+    # Primary key and relationships
     id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
     capture_id = Column(Integer, ForeignKey("captures.id", ondelete="CASCADE"), nullable=True)
     floor_plan_id = Column(Integer, ForeignKey("floor_plans.id", ondelete="CASCADE"), nullable=True)
+    
+    # File information
     file_name = Column(String)
     file_type = Column(String)
     file_size = Column(Integer)
     s3_key = Column(String)
     s3_url = Column(String)
+    
+    # Timestamps
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
+    created_at = Column(DateTime, default=datetime.utcnow)
+    uploaded_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

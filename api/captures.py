@@ -22,6 +22,13 @@ from models.floorplans import (
     StartPointRequest, CalibrationRequest, CalibrationResponse,
     CaptureInitializeResponse, CaptureStatusResponse
 )
+from utils.video_helpers import VideoHelper
+from utils.orbslam_processor import ORBSLAMProcessor
+import json
+from database import get_db
+from utils.orbslam_processor import orbslam_processor
+from utils.trajectory_mapper import TrajectoryMapper
+
 
 router = APIRouter(prefix="/captures", tags=["captures"])
 
@@ -432,15 +439,59 @@ async def upload_file_to_calibrated_capture_enhanced(
         db.commit()
         logger.info(f"✅ CAPTURE UPDATED: Status={capture.status}, Videos={video_count}")
 
-        # 🔧 Auto-stitching logic (existing)
+        # 🎥 IMMEDIATE Front lens video detection and ORB-SLAM3 processing
+        front_lens_detection_result = None
+        orbslam_trajectory = None
+
+        try:
+            # Check if the current uploaded file is a front lens video
+            is_front_lens = VideoHelper.is_front_lens_video(file.filename)
+            
+            if is_front_lens:
+                logger.info(f"🎥 FRONT LENS VIDEO DETECTED IMMEDIATELY: {file.filename} for capture {capture_id}")
+                
+                # Get the front lens video info from database (the one we just uploaded)
+                front_lens_video = VideoHelper.get_front_lens_video_for_capture(capture_id, db)
+                
+                if front_lens_video:
+                    logger.info(f"📍 Front lens video URL: {front_lens_video['s3_url']}")
+                    
+                    # 🚀 AUTOMATICALLY TRIGGER ORB-SLAM3 PROCESSING IMMEDIATELY
+                    logger.info(f"🔥 Starting immediate ORB-SLAM3 processing for front lens video in capture {capture_id}")
+                    
+                    # Update capture status to show ORB-SLAM processing started
+                    capture.orbslam_status = 'processing'
+                    capture.orbslam_started_at = datetime.now()
+                    capture.front_lens_video_s3_key = front_lens_video['s3_key']
+                    db.commit()
+                    
+                    # Process video with ORB-SLAM3 (async task)
+                    asyncio.create_task(
+                        process_orbslam_background(
+                            front_lens_video, 
+                            capture_id
+                        )
+                    )
+                    
+                    front_lens_detection_result = front_lens_video
+                    logger.info(f"✅ ORB-SLAM3 processing started immediately for front lens video in capture {capture_id}")
+                else:
+                    logger.warning(f"⚠️ Could not retrieve front lens video info from database for capture {capture_id}")
+            else:
+                logger.info(f"📹 Non-front lens video uploaded: {file.filename} (ORB-SLAM3 not triggered)")
+                
+        except Exception as front_lens_error:
+            logger.error(f"⚠️ FRONT LENS DETECTION ERROR: {str(front_lens_error)}")
+
+        # 🔧 Auto-stitching logic (keep existing - still requires 2 videos)
         auto_stitch_triggered = False
-        
+
         should_trigger_stitching = (
             video_count >= 2 and 
             capture.auto_stitch_enabled and 
             capture.stitching_status in ['pending', 'ready']
         )
-        
+
         if should_trigger_stitching:
             logger.info(f"🚀 AUTO-STITCH TRIGGER: {video_count} videos ready")
             
@@ -477,7 +528,10 @@ async def upload_file_to_calibrated_capture_enhanced(
         
         logger.info(f"🎉 ENHANCED UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
         
-        # 🚀 Enhanced response with performance metrics
+        # Check if current uploaded file is front lens
+        is_current_file_front_lens = VideoHelper.is_front_lens_video(file.filename)
+
+        # SINGLE response data section (removed duplicates)
         response_data = {
             **upload_info,
             "upload_time_seconds": round(upload_time_seconds, 2),
@@ -486,6 +540,19 @@ async def upload_file_to_calibrated_capture_enhanced(
             "auto_stitch_triggered": auto_stitch_triggered,
             "capture_status": capture.status,
             "total_processing_time_seconds": round(total_elapsed, 2),
+            
+            # 🎥 UPDATED: Front lens video detection results
+            "is_front_lens_video": is_current_file_front_lens,
+            "front_lens_video_detected": front_lens_detection_result is not None,
+            "front_lens_video": front_lens_detection_result,
+            "orbslam_triggered_immediately": front_lens_detection_result is not None,
+            "has_two_videos": video_count >= 2,
+            "ready_for_front_lens_processing": front_lens_detection_result is not None,
+            
+            # 🔥 UPDATED: ORB-SLAM3 processing status
+            "orbslam_processing_started": front_lens_detection_result is not None,
+            "orbslam_status": capture.orbslam_status if hasattr(capture, 'orbslam_status') else 'pending',
+            
             "performance_metrics": {
                 "upload_method": upload_info.get("upload_method", "unknown"),
                 "concurrent_parts": upload_info.get("concurrent_parts", 0),
@@ -505,6 +572,180 @@ async def upload_file_to_calibrated_capture_enhanced(
         progress_callback(0, f"Upload failed: {str(e)}")
         logger.error(f"❌ ENHANCED UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
+
+# ++++++++++++++++++++++++++++++++++++++++++++++++++++++=Monitor ORBSLAM3
+
+
+@router.get("/{capture_id}/orbslam-status")
+async def get_orbslam_status(capture_id: int, db: Session = Depends(get_db)):
+    """Get ORB-SLAM3 status for monitoring."""
+    
+    capture = db.query(Capture).filter(Capture.id == capture_id).first()
+    if not capture:
+        raise HTTPException(status_code=404, detail="Capture not found")
+    
+    # Calculate processing time
+    processing_time = None
+    if capture.orbslam_started_at:
+        end_time = capture.orbslam_completed_at or datetime.now()
+        processing_time = (end_time - capture.orbslam_started_at).total_seconds()
+    
+    return {
+        "capture_id": capture_id,
+        "status": capture.orbslam_status,
+        "started_at": capture.orbslam_started_at.isoformat() if capture.orbslam_started_at else None,
+        "completed_at": capture.orbslam_completed_at.isoformat() if capture.orbslam_completed_at else None,
+        "processing_time_seconds": round(processing_time, 2) if processing_time else None,
+        "keyframes_detected": capture.orbslam_keyframes or 0,
+        "has_trajectory": capture.orbslam_trajectory is not None,
+        "error": capture.orbslam_error,
+        "front_lens_video": capture.front_lens_video_s3_key,
+        "is_running": capture.orbslam_status == 'processing'
+    }
+
+@router.get("/orbslam-monitor")
+async def orbslam_monitor_all(db: Session = Depends(get_db)):
+    """Monitor all ORB-SLAM3 processes."""
+    
+    captures = db.query(Capture).filter(
+        Capture.orbslam_status.in_(['processing', 'completed', 'failed'])
+    ).all()
+    
+    results = []
+    for capture in captures:
+        processing_time = None
+        if capture.orbslam_started_at:
+            end_time = capture.orbslam_completed_at or datetime.now()
+            processing_time = (end_time - capture.orbslam_started_at).total_seconds()
+        
+        results.append({
+            "capture_id": capture.id,
+            "status": capture.orbslam_status,
+            "processing_time": round(processing_time, 2) if processing_time else None,
+            "keyframes": capture.orbslam_keyframes or 0,
+            "started_at": capture.orbslam_started_at.isoformat() if capture.orbslam_started_at else None
+        })
+    
+    return {"orbslam_processes": results}
+
+
+# +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+@router.get("/{capture_id}/trajectory")
+def get_capture_trajectory(
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get ORB-SLAM3 trajectory mapped to floor plan for a capture."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting trajectory for capture {capture_id}")
+    
+    try:
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            raise HTTPException(status_code=404, detail="Capture not found")
+        
+        # Check ORB-SLAM3 status
+        if capture.orbslam_status != 'completed':
+            return {
+                "capture_id": capture_id,
+                "orbslam_status": capture.orbslam_status,
+                "message": f"ORB-SLAM3 processing is {capture.orbslam_status}",
+                "trajectory_available": False
+            }
+        
+        # Get trajectory data
+        trajectory_data = {}
+        if capture.orbslam_trajectory:
+            trajectory_data["raw_trajectory"] = json.loads(capture.orbslam_trajectory)
+        
+        if capture.orbslam_floor_plan_trajectory:
+            trajectory_data["floor_plan_trajectory"] = json.loads(capture.orbslam_floor_plan_trajectory)
+        
+        if not trajectory_data:
+            raise HTTPException(status_code=404, detail="No trajectory data available")
+        
+        # Get statistics
+        stats = {}
+        if capture.orbslam_floor_plan_trajectory:
+            floor_plan_data = json.loads(capture.orbslam_floor_plan_trajectory)
+            stats = floor_plan_data.get("trajectory", {}).get("statistics", {})
+        
+        logger.info(f"✅ Retrieved trajectory for capture {capture_id}")
+        
+        return {
+            "capture_id": capture_id,
+            "orbslam_status": capture.orbslam_status,
+            "processing_info": {
+                "keyframes": capture.orbslam_keyframes,
+                "processing_time_seconds": capture.orbslam_processing_time,
+                "completed_at": capture.orbslam_completed_at,
+            },
+            "trajectory_data": trajectory_data,
+            "statistics": stats,
+            "message": "Trajectory data retrieved successfully"
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving trajectory for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve trajectory: {str(e)}")
+
+@router.get("/{capture_id}/trajectory/floor-plan")
+def get_floor_plan_trajectory(
+    capture_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get trajectory mapped to floor plan for visualization."""
+    user_id = current_user.get('user_id')
+    logger.info(f"User {user_id} requesting floor plan trajectory for capture {capture_id}")
+    
+    try:
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            raise HTTPException(status_code=404, detail="Capture not found")
+        
+        if not capture.orbslam_floor_plan_trajectory:
+            raise HTTPException(status_code=404, detail="No floor plan trajectory available")
+        
+        floor_plan_data = json.loads(capture.orbslam_floor_plan_trajectory)
+        
+        return {
+            "capture_id": capture_id,
+            "floor_plan_overlay": floor_plan_data,
+            "ready_for_visualization": True,
+            "usage_instructions": {
+                "frontend": "Use trajectory.visualization_data.full_path to draw on floor plan",
+                "coordinates": "Pixel coordinates relative to floor plan image",
+                "start_point": floor_plan_data.get("trajectory", {}).get("visualization_data", {}).get("start_point"),
+                "end_point": floor_plan_data.get("trajectory", {}).get("visualization_data", {}).get("end_point")
+            }
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving floor plan trajectory for capture {capture_id}: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve floor plan trajectory: {str(e)}")        
+
+@router.get("/{capture_id}/debug-info")
+def debug_capture_info(capture_id: int, db: Session = Depends(get_db)):
+    capture = db.query(Capture).filter(Capture.id == capture_id).first()
+    files = db.query(ProjectFile).filter(ProjectFile.capture_id == capture_id).all()
+    
+    return {
+        "capture": {
+            "status": capture.status,
+            "orbslam_status": capture.orbslam_status,
+            "video_count": capture.video_count
+        },
+        "files": [{"name": f.file_name, "type": f.file_type} for f in files],
+        "front_lens_detected": any(VideoHelper.is_front_lens_video(f.file_name) for f in files)
+    }
 
 # ============ EXISTING ENDPOINTS (unchanged) ============
 
@@ -732,3 +973,116 @@ def get_captures_by_floor_plan(
     except Exception as e:
         logger.error(f"Error retrieving captures for floor plan {floor_plan_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve captures: {str(e)}")
+
+
+# PASTE THIS ENTIRE FUNCTION TO REPLACE THE OLD ONE IN captures.py
+
+async def process_orbslam_background(front_lens_video: dict, capture_id: int):
+    """Enhanced background task to process ORB-SLAM3 and map to floor plan."""
+    
+    # Use Python's standard library for timezone-aware datetimes
+    from datetime import timezone
+
+    db = next(get_db())
+    try:
+        logger.info(f"🔥 Background ORB-SLAM3 processing started for capture {capture_id}")
+        
+        # Get capture data for calibration info
+        capture = db.query(Capture).filter(Capture.id == capture_id).first()
+        if not capture:
+            logger.error(f"❌ Capture {capture_id} not found")
+            return
+        
+        # Process with ORB-SLAM3
+        trajectory = await orbslam_processor.process_video(front_lens_video, capture_id)
+        
+        if trajectory and trajectory.get('status') != 'skipped':
+            # ✅ Real trajectory processing (when on Ubuntu server)
+            capture.orbslam_status = 'completed'
+            capture.orbslam_trajectory = json.dumps(trajectory)
+            capture.orbslam_keyframes = len(trajectory.get('camera_trajectory', []))
+            
+            # 🔧 FIX: Use timezone-aware datetime from Python's standard library
+            capture.orbslam_completed_at = datetime.now(timezone.utc)
+            
+            # Calculate processing time
+            if capture.orbslam_started_at:
+                # Ensure start time is also timezone-aware for correct calculation
+                start_time = capture.orbslam_started_at.replace(tzinfo=timezone.utc) if capture.orbslam_started_at.tzinfo is None else capture.orbslam_started_at
+                processing_time = (capture.orbslam_completed_at - start_time).total_seconds()
+                capture.orbslam_processing_time = processing_time
+                logger.info(f"✅ ORB-SLAM3 completed for capture {capture_id} in {processing_time:.2f}s")
+
+            # 🗺️ Map trajectory to floor plan
+            if capture.floor_plan_id and capture.scale_pixels_per_meter:
+                logger.info(f"🗺️ Mapping trajectory to floor plan for capture {capture_id}")
+                try:
+                    calibration_data = {
+                        'start_point_x': capture.start_point_x,
+                        'start_point_y': capture.start_point_y,
+                        'scale_pixels_per_meter': capture.scale_pixels_per_meter,
+                        'rotation_degrees_offset': capture.rotation_degrees_offset or 0
+                    }
+                    
+                    mapped_trajectory = TrajectoryMapper.map_trajectory_to_floor_plan(
+                        trajectory, calibration_data
+                    )
+                    
+                    if mapped_trajectory:
+                        floor_plan = db.query(FloorPlan).filter(FloorPlan.id == capture.floor_plan_id).first()
+                        floor_plan_info = {
+                            "id": floor_plan.id, "name": floor_plan.name, "s3_url": floor_plan.s3_url,
+                            "width_pixels": floor_plan.width_pixels, "height_pixels": floor_plan.height_pixels
+                        } if floor_plan else {}
+                        
+                        floor_plan_overlay = TrajectoryMapper.create_floor_plan_overlay_json(
+                            mapped_trajectory, floor_plan_info
+                        )
+                        
+                        capture.orbslam_floor_plan_trajectory = json.dumps(floor_plan_overlay)
+                        stats = mapped_trajectory.get('statistics', {})
+                        logger.info(f"✅ Trajectory mapped to floor plan: {stats.get('total_points', 0)} points, {stats.get('total_distance_meters', 0):.2f}m")
+                        
+                    else:
+                        logger.warning(f"⚠️ Failed to map trajectory to floor plan for capture {capture_id}")
+                        
+                except Exception as mapping_error:
+                    logger.error(f"❌ Trajectory mapping error: {str(mapping_error)}")
+            else:
+                logger.warning(f"⚠️ Missing calibration data for floor plan mapping (capture {capture_id})")
+            
+            capture.orbslam_error = None
+
+        elif trajectory and trajectory.get('status') == 'skipped':
+            # ORB-SLAM3 was skipped (local environment)
+            logger.info(f"⚠️ ORB-SLAM3 skipped for capture {capture_id} - {trajectory.get('reason', 'Unknown')}")
+            capture.orbslam_status = 'skipped'
+            capture.orbslam_error = trajectory.get('reason', 'ORB-SLAM3 not available')
+            capture.orbslam_completed_at = datetime.now(timezone.utc)
+            
+        else:
+            # ORB-SLAM3 failed to process
+            capture.orbslam_status = 'failed'
+            capture.orbslam_error = 'No trajectory data generated'
+            # 🔧 FIX: Corrected syntax - statements are on separate lines
+            capture.orbslam_completed_at = datetime.now(timezone.utc)
+            logger.error(f"❌ ORB-SLAM3 failed - no trajectory for capture {capture_id}")
+            
+        db.commit()
+        
+    except Exception as e:
+        logger.error(f"❌ ORB-SLAM3 background processing failed for capture {capture_id}: {str(e)}")
+        
+        try:
+            capture = db.query(Capture).filter(Capture.id == capture_id).first()
+            if capture:
+                capture.orbslam_status = 'failed'
+                capture.orbslam_error = str(e)
+                # 🔧 FIX: Corrected syntax - statements are on separate lines
+                capture.orbslam_completed_at = datetime.now(timezone.utc)
+                db.commit()
+        except Exception as db_error:
+            logger.error(f"❌ Failed to update capture status after error: {str(db_error)}")
+            
+    finally:
+        db.close()
