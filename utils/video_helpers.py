@@ -34,8 +34,8 @@ class VideoHelper:
         Back lens videos contain _10_ pattern
         
         Examples:
-        - VID_20250721_145813_00_002.insv -> FRONT LENS (True)
-        - VID_20250721_145813_10_002.insv -> BACK LENS (False)
+        - VID_20250721_145813_00_007.insv -> FRONT LENS (True)
+        - VID_20250721_145813_10_007.insv -> BACK LENS (False)
         """
         if not filename:
             return False

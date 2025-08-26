@@ -8,6 +8,7 @@ import platform
 
 load_dotenv()
 
+
 class Settings(BaseSettings):
     # Database settings
     db_driver: str = "postgresql"
@@ -132,7 +133,7 @@ class Settings(BaseSettings):
         if self.orbslam_available:
             print(f"🔧 ORB-SLAM3 path: {self.orbslam_base_path}")
         else:
-            print(f"⚠️  ORB-SLAM3 not available on this environment")
+            print("⚠️  ORB-SLAM3 not available on this environment")
 
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """Check if a file extension is supported."""

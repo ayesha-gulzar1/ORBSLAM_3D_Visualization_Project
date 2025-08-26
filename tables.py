@@ -1,10 +1,12 @@
-from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, text, Boolean, Text, Float
+
+from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, Float
 from sqlalchemy import func
 from datetime import datetime
 from database import Base
 from utils.auth_helpers import hash_password
 from settings import settings
 from sqlalchemy.dialects.postgresql import JSONB
+
 
 class User(Base):
     __tablename__ = "users"
@@ -20,6 +22,7 @@ class User(Base):
         self.password = hash_password(password)
         self.is_admin = (email == settings.admin_email)
 
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -30,6 +33,7 @@ class Project(Base):
     s3_base_path = Column(String)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
 
 class FloorPlan(Base):
     __tablename__ = "floor_plans"
@@ -44,6 +48,7 @@ class FloorPlan(Base):
     height_pixels = Column(Integer)  # Image height in pixels
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
 
 class Capture(Base):
     __tablename__ = "captures"
@@ -77,8 +82,10 @@ class Capture(Base):
     video_count = Column(Integer, default=0)
     auto_stitch_enabled = Column(Boolean, default=True)
 
-    # ORB-SLAM3 processing fields
-    orbslam_status = Column(String, default='pending')
+    # ORB-SLAM3 processing fields with ENHANCED PROGRESS TRACKING
+    orbslam_status = Column(String, default='pending')  # pending, processing, completed, failed, skipped
+    orbslam_progress = Column(Integer, default=0)  # NEW: Progress percentage 0-100
+    orbslam_stage = Column(String, default='initialization')  # NEW: Current processing stage
     orbslam_started_at = Column(DateTime(timezone=True), nullable=True)
     orbslam_completed_at = Column(DateTime(timezone=True), nullable=True)
     orbslam_trajectory = Column(Text, nullable=True)
@@ -88,11 +95,12 @@ class Capture(Base):
     front_lens_video_s3_key = Column(String, nullable=True)
     orbslam_floor_plan_trajectory = Column(Text, nullable=True)
 
-    # ✅ NEW: Trajectory and output file fields
+    # Enhanced trajectory and output file fields
     trajectory_s3_urls = Column(JSONB, nullable=True)
     trajectory_files_uploaded_at = Column(DateTime(timezone=True), nullable=True)
     trajectory_keyframe_s3_url = Column(String, nullable=True)
     trajectory_json_s3_url = Column(String, nullable=True)
+
 
 class StitchedVideo(Base):
     __tablename__ = "stitched_videos"
@@ -126,7 +134,6 @@ class StitchedVideo(Base):
     thumbnail_s3_url = Column(String, nullable=True)  # Thumbnail image URL
 
 
-
 class ProjectFile(Base):
     __tablename__ = "project_files"
     
@@ -146,5 +153,4 @@ class ProjectFile(Base):
     # Timestamps
     uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
     created_at = Column(DateTime, default=datetime.utcnow)
-    uploaded_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

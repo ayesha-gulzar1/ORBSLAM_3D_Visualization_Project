@@ -1,7 +1,6 @@
 from passlib.context import CryptContext
 from fastapi import HTTPException, status, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy.orm import Session
 from settings import settings
 
 # Create password context using bcrypt
@@ -9,6 +8,7 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # Create HTTP Bearer scheme for token authentication
 security = HTTPBearer()
+
 
 def hash_password(password: str) -> str:
     """
@@ -21,6 +21,7 @@ def hash_password(password: str) -> str:
         str: The hashed password
     """
     return pwd_context.hash(password)
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
@@ -35,6 +36,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """
     return pwd_context.verify(plain_password, hashed_password)
 
+
 def verify_token(token: str) -> bool:
     """
     Verify if the provided token matches the hardcoded admin token.
@@ -46,6 +48,7 @@ def verify_token(token: str) -> bool:
         bool: True if the token is valid, False otherwise
     """
     return token == settings.admin_token
+
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     """
@@ -79,4 +82,4 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         "email": settings.admin_email,
         "is_admin": True,
         "authenticated": True
-    } 
+    }

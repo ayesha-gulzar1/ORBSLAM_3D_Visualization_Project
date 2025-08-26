@@ -73,33 +73,6 @@ def get_stitching_status(
         logger.error(f"Error getting stitching status for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to get stitching status: {str(e)}")
 
-@router.get("/{capture_id}/progress-debug")
-def get_progress_debug_info(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Debug endpoint to show current progress status."""
-    try:
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        return {
-            "capture_id": capture_id,
-            "current_progress": capture.stitching_progress or 0,
-            "current_status": capture.stitching_status or 'pending',
-            "explanation": {
-                "progress": "Real-time progress from Insta360 SDK (0-100%)",
-                "status": "Current processing status",
-                "note": "Progress updates in real-time as SDK reports"
-            }
-        }
-        
-    except Exception as e:
-        logger.error(f"Error getting progress debug info for capture {capture_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to get progress debug info: {str(e)}")
-
 # ============ STITCHED VIDEOS ENDPOINTS ============
 
 @router.get("/{capture_id}/videos", response_model=List[StitchedVideoResponse])
@@ -131,76 +104,7 @@ def get_stitched_videos(
         logger.error(f"Error getting stitched videos for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to get stitched videos: {str(e)}")
 
-# ============ URL REFRESH ENDPOINT ============
 
-@router.post("/{capture_id}/refresh-urls")
-def refresh_stitched_video_urls(
-    capture_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    """Refresh S3 URLs for stitched videos to fix expired pre-signed URLs."""
-    user_id = current_user.get('user_id')
-    logger.info(f"User {user_id} refreshing URLs for capture {capture_id}")
-    
-    try:
-        # Verify capture exists
-        capture = db.query(Capture).filter(Capture.id == capture_id).first()
-        if not capture:
-            raise HTTPException(status_code=404, detail="Capture not found")
-        
-        # Get all stitched videos for this capture
-        stitched_videos = db.query(StitchedVideo).filter(
-            StitchedVideo.capture_id == capture_id
-        ).all()
-        
-        if not stitched_videos:
-            raise HTTPException(status_code=404, detail="No stitched videos found for this capture")
-        
-        # Refresh URLs for each video
-        refreshed_videos = []
-        from utils.s3_helpers import enhanced_s3_manager as s3_manager
-        
-        for video in stitched_videos:
-            try:
-                # Generate new direct URL (not pre-signed)
-                new_url = s3_manager.get_public_url(video.s3_key, "video/mp4")
-                
-                # Update the video record
-                video.s3_url = new_url
-                refreshed_videos.append({
-                    "id": video.id,
-                    "file_name": video.file_name,
-                    "old_url": video.s3_url,
-                    "new_url": new_url
-                })
-                
-                logger.info(f"✅ Refreshed URL for video {video.id}: {video.file_name}")
-                
-            except Exception as e:
-                logger.error(f"❌ Failed to refresh URL for video {video.id}: {str(e)}")
-                continue
-        
-        # Commit all changes
-        db.commit()
-        
-        logger.info(f"✅ Refreshed {len(refreshed_videos)} video URLs for capture {capture_id}")
-        
-        return {
-            "success": True,
-            "message": f"Refreshed {len(refreshed_videos)} video URLs",
-            "refreshed_videos": refreshed_videos
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error refreshing URLs for capture {capture_id}: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Failed to refresh URLs: {str(e)}")
-
-# ============ BACKGROUND STITCHING FUNCTIONS ============
-
-# stitching.py - JUST REPLACE your background functions with these corrected versions
 
 # ============ CORRECTED BACKGROUND STITCHING FUNCTIONS ============
 
@@ -232,21 +136,17 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
             'enable_stitchfusion': True
         }
         
-        # Update progress - starting stitching (will be updated by real-time progress)
-        # await progress_monitor.update_capture_progress(capture_id, 20, "processing")
         
         # 🔧 CORRECTED: Use the fixed stitching method
         stitch_result = await insta360_processor.stitch_videos(
             local_paths, 
             output_path, 
             configuration,
-            capture_id=capture_id  # Pass capture_id for progress updates
+            capture_id=capture_id  
         )
         
         if stitch_result['success']:
-            # Update progress - stitching complete, starting upload (real-time progress will handle this)
-            # await progress_monitor.update_capture_progress(capture_id, 95, "processing")
-            
+           
             # 🔧 CORRECTED: Use the fixed upload method
             upload_result = await insta360_processor.upload_stitched_video(
                 output_path, capture_id, project_id, configuration['stitch_type']

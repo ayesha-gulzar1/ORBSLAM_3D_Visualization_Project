@@ -1,7 +1,10 @@
+import asyncio
 import os
 import json
+import re
 import subprocess
 import tempfile
+import time
 import requests
 import shutil
 import boto3
@@ -13,8 +16,154 @@ from utils.logger import logger
 from settings import settings
 
 
+class SLAMProgressMonitor:
+    """Progress monitor for ORB-SLAM3 processing with real-time updates."""
+    
+    def __init__(self):
+        self.progress_patterns = [
+            # ORB-SLAM3 specific progress patterns
+            r'Frame\s*(\d+)\s*/\s*(\d+)',                    # Frame 150/300
+            r'Processing frame:\s*(\d+)\s*of\s*(\d+)',       # Processing frame: 150 of 300
+            r'Processed\s*(\d+)\s*frames',                   # Processed 150 frames
+            r'KeyFrame\s*(\d+)\s*created',                   # KeyFrame 25 created
+            r'Map points:\s*(\d+)',                          # Map points: 1500
+            r'Tracking.*?(\d+)%',                            # Tracking progress: 45%
+            r'Bundle Adjustment.*?(\d+)%',                   # Bundle Adjustment: 67%
+            r'Loop Closure.*?(\d+)%',                        # Loop Closure: 89%
+        ]
+        
+        # Stage weights for overall progress calculation
+        self.stage_weights = {
+            'initialization': 10,     # 0-10%
+            'tracking': 60,          # 10-70%  
+            'mapping': 20,           # 70-90%
+            'optimization': 10       # 90-100%
+        }
+        
+        self.current_stage = 'initialization'
+        self.stage_progress = 0
+        self.total_frames = 0
+        self.processed_frames = 0
+        self.keyframes_created = 0
+    
+    def extract_progress_from_output(self, output_line: str) -> Optional[Dict[str, Any]]:
+        """Extract progress information from ORB-SLAM3 output."""
+        output_lower = output_line.lower().strip()
+        
+        # Detect stage changes
+        if 'system ready' in output_lower or 'slam initialized' in output_lower:
+            self.current_stage = 'tracking'
+            return {'stage': 'tracking', 'message': 'SLAM system initialized, starting tracking'}
+        
+        elif 'bundle adjustment' in output_lower:
+            self.current_stage = 'mapping'
+            return {'stage': 'mapping', 'message': 'Bundle adjustment in progress'}
+        
+        elif 'loop closure' in output_lower or 'global ba' in output_lower:
+            self.current_stage = 'optimization'
+            return {'stage': 'optimization', 'message': 'Loop closure and optimization'}
+        
+        elif 'trajectory saved' in output_lower or 'saving trajectory' in output_lower:
+            return {'stage': 'complete', 'progress': 100, 'message': 'Trajectory generation complete'}
+        
+        # Extract numeric progress
+        for pattern in self.progress_patterns:
+            match = re.search(pattern, output_lower, re.IGNORECASE)
+            if match:
+                if len(match.groups()) == 2:  # Frame X/Y format
+                    current = int(match.group(1))
+                    total = int(match.group(2))
+                    if total > 0:
+                        self.processed_frames = current
+                        self.total_frames = total
+                        frame_progress = (current / total) * 100
+                        
+                        # Map frame progress to current stage
+                        overall_progress = self._calculate_overall_progress(frame_progress)
+                        
+                        return {
+                            'stage': self.current_stage,
+                            'progress': min(overall_progress, 99),  # Never report 100% until truly complete
+                            'frames_processed': current,
+                            'total_frames': total,
+                            'message': f'Processing frame {current}/{total}'
+                        }
+                
+                elif len(match.groups()) == 1:  # Single number format
+                    value = int(match.group(1))
+                    
+                    if 'keyframe' in output_lower:
+                        self.keyframes_created = value
+                        keyframe_progress = min((value / 50) * 100, 95)  # Assume ~50 keyframes max
+                        overall_progress = self._calculate_overall_progress(keyframe_progress)
+                        
+                        return {
+                            'stage': self.current_stage,
+                            'progress': min(overall_progress, 99),
+                            'keyframes': value,
+                            'message': f'{value} keyframes created'
+                        }
+        
+        return None
+    
+    def _calculate_overall_progress(self, stage_progress: float) -> int:
+        """Calculate overall progress based on current stage and stage progress."""
+        stage_start_percent = {
+            'initialization': 0,
+            'tracking': 10,
+            'mapping': 70,
+            'optimization': 90
+        }
+        
+        start_percent = stage_start_percent.get(self.current_stage, 0)
+        stage_weight = self.stage_weights.get(self.current_stage, 10)
+        
+        # Calculate progress within current stage
+        progress_in_stage = (stage_progress / 100) * stage_weight
+        overall_progress = start_percent + progress_in_stage
+        
+        return min(int(overall_progress), 99)
+    
+    async def update_capture_progress(self, capture_id: int, progress_info: Dict[str, Any]):
+        """Update capture progress in database."""
+        db = None
+        try:
+            from database import get_db
+            from tables import Capture
+            
+            db = next(get_db())
+            capture = db.query(Capture).filter(Capture.id == capture_id).first()
+            if capture:
+                # Update ORB-SLAM specific fields
+                if hasattr(capture, 'orbslam_progress'):
+                    old_progress = capture.orbslam_progress or 0
+                    capture.orbslam_progress = progress_info.get('progress', 0)
+                else:
+                    # Add progress field if it doesn't exist
+                    old_progress = 0
+                
+                capture.orbslam_keyframes = progress_info.get('keyframes', capture.orbslam_keyframes or 0)
+                
+                # Update processing stage information
+                if hasattr(capture, 'orbslam_stage'):
+                    capture.orbslam_stage = progress_info.get('stage', 'processing')
+                
+                db.commit()
+                logger.info(f"SLAM PROGRESS UPDATE: Capture {capture_id} = {old_progress}% → {progress_info.get('progress', 0)}% [{progress_info.get('stage', 'unknown')}]")
+                
+        except Exception as e:
+            logger.error(f"SLAM PROGRESS UPDATE FAILED: Capture {capture_id} - {str(e)}")
+        finally:
+            if db:
+                db.close()
+
+
+# Initialize global SLAM progress monitor
+slam_progress_monitor = SLAMProgressMonitor()
+
+
 class ORBSLAMProcessor:
-    """ORB-SLAM3 processor that adapts to different environments using settings."""
+    """Enhanced ORB-SLAM3 processor with progress tracking."""
     
     def __init__(self):
         # Use settings to determine ORB-SLAM3 availability
@@ -70,7 +219,7 @@ class ORBSLAMProcessor:
             logger.error(f"ORB-SLAM3 setup incomplete on {settings.environment}")
         
     async def process_video(self, front_lens_video: Dict, capture_id: int) -> Optional[Dict]:
-        """Process front lens video with ORB-SLAM3."""
+        """Process front lens video with ORB-SLAM3 including progress tracking."""
         
         # Check if ORB-SLAM3 is available before processing
         if not settings.orbslam_available:
@@ -96,9 +245,22 @@ class ORBSLAMProcessor:
         logger.info(f"Video: {front_lens_video.get('file_name', 'unknown')}")
         logger.info(f"Environment: {settings.environment}")
         
+        # Initialize progress tracking
+        await slam_progress_monitor.update_capture_progress(capture_id, {
+            'progress': 0,
+            'stage': 'initialization',
+            'message': 'Starting ORB-SLAM3 processing'
+        })
+        
         try:
             # Step 1: Download video from S3 to server
             logger.info(f"STEP 1: Downloading video from S3...")
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 5,
+                'stage': 'initialization',
+                'message': 'Downloading video from S3'
+            })
+            
             video_path = await self._download_video_to_server(front_lens_video['s3_url'], capture_id)
             if not video_path:
                 logger.error(f"STEP 1 FAILED: Could not download video")
@@ -107,15 +269,27 @@ class ORBSLAMProcessor:
             
             # Step 2: Create sequence directory
             logger.info(f"STEP 2: Creating sequence directory...")
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 10,
+                'stage': 'initialization',
+                'message': 'Creating sequence directory and extracting frames'
+            })
+            
             sequence_dir = await self._create_sequence_directory(video_path, capture_id)
             if not sequence_dir:
                 logger.error(f"STEP 2 FAILED: Could not create sequence")
                 return None
             logger.info(f"STEP 2 SUCCESS: Sequence ready at {sequence_dir}")
             
-            # Step 3: Run ORB-SLAM3
-            logger.info(f"STEP 3: Running ORB-SLAM3...")
-            success = await self._run_orbslam(sequence_dir, capture_id)
+            # Step 3: Run ORB-SLAM3 with progress monitoring
+            logger.info(f"STEP 3: Running ORB-SLAM3 with progress tracking...")
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 15,
+                'stage': 'tracking',
+                'message': 'Starting ORB-SLAM3 processing'
+            })
+            
+            success = await self._run_orbslam_with_progress(sequence_dir, capture_id)
             if not success:
                 logger.error(f"STEP 3 FAILED: ORB-SLAM3 processing failed")
                 return None
@@ -123,6 +297,12 @@ class ORBSLAMProcessor:
             
             # Step 4: Extract trajectory data
             logger.info(f"STEP 4: Extracting trajectory data...")
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 95,
+                'stage': 'optimization',
+                'message': 'Extracting trajectory data'
+            })
+            
             trajectory = await self._extract_trajectory_data(capture_id)
             if not trajectory:
                 logger.error(f"STEP 4 FAILED: Could not extract trajectory")
@@ -131,6 +311,12 @@ class ORBSLAMProcessor:
             
             # Step 4.5: Upload trajectory files to S3
             logger.info(f"STEP 4.5: Uploading trajectory files to S3...")
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 98,
+                'stage': 'optimization',
+                'message': 'Uploading trajectory files to S3'
+            })
+            
             project_id = front_lens_video.get('project_id')
             s3_upload_result = await self._upload_trajectory_to_s3(capture_id, project_id)
             if s3_upload_result:
@@ -144,13 +330,159 @@ class ORBSLAMProcessor:
             await self._cleanup_files(video_path, sequence_dir, capture_id)
             logger.info(f"STEP 5 SUCCESS: Cleanup completed")
             
+            # Final progress update
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 100,
+                'stage': 'complete',
+                'message': 'ORB-SLAM3 processing completed successfully'
+            })
+            
             logger.info(f"ORB-SLAM3 PROCESSING COMPLETED for capture {capture_id}")
             return trajectory
             
         except Exception as e:
             logger.error(f"ORB-SLAM3 CRITICAL ERROR for capture {capture_id}: {str(e)}")
+            
+            # Update progress with error
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 0,
+                'stage': 'failed',
+                'message': f'Processing failed: {str(e)}'
+            })
+            
             return None
     
+    async def _run_orbslam_with_progress(self, sequence_dir: str, capture_id: int) -> bool:
+        """Run ORB-SLAM3 with real-time progress monitoring."""
+        try:
+            euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
+            timestamps_file = f"{euroc_cam_dir}/data.csv"
+            
+            # Verify files exist before running
+            if not os.path.exists(timestamps_file):
+                logger.error(f"Timestamps file not found: {timestamps_file}")
+                return False
+                
+            data_dir = f"{euroc_cam_dir}/data"
+            frame_count = len([f for f in os.listdir(data_dir) if f.endswith('.png')])
+            if frame_count == 0:
+                logger.error(f"No frames found in data directory: {data_dir}")
+                return False
+                
+            logger.info(f"Found {frame_count} frames for processing")
+            
+            # Set total frames in progress monitor
+            slam_progress_monitor.total_frames = frame_count
+            
+            # Build command
+            cmd = [
+                self.mono_executable,
+                self.vocabulary_path,
+                self.config_path,
+                sequence_dir,  # Base sequence directory containing mav0
+                "mav0/cam0"    # Camera directory relative to sequence_dir
+            ]
+            
+            # Set up headless environment
+            env = os.environ.copy()
+            env['DISPLAY'] = ''
+            env['PANGOLIN_WINDOW_URI'] = 'headless://'
+            
+            logger.info(f"Starting ORB-SLAM3 with progress monitoring...")
+            logger.info(f"Command: {' '.join(cmd)}")
+            logger.info(f"Total frames to process: {frame_count}")
+            
+            # Start the process
+            process = subprocess.Popen(
+                cmd, 
+                cwd=self.orbslam_path,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,  # Combine stderr with stdout
+                text=True,
+                env=env,
+                bufsize=1,  # Line buffered
+                universal_newlines=True
+            )
+            
+            # Monitor progress in real-time
+            last_progress_update = time.time()
+            timeout_seconds = 72000  # 20 hours timeout
+            
+            while True:
+                # Check if process has finished
+                if process.poll() is not None:
+                    break
+                
+                # Read output line by line
+                try:
+                    # Use select for non-blocking read (Unix only)
+                    import select
+                    ready, _, _ = select.select([process.stdout], [], [], 1.0)  # 1 second timeout
+                    
+                    if ready:
+                        line = process.stdout.readline()
+                        if line:
+                            line = line.strip()
+                            logger.info(f"ORB-SLAM3: {line}")
+                            
+                            # Extract progress information
+                            progress_info = slam_progress_monitor.extract_progress_from_output(line)
+                            if progress_info:
+                                await slam_progress_monitor.update_capture_progress(capture_id, progress_info)
+                                last_progress_update = time.time()
+                            
+                        else:
+                            # No more output, process might be done
+                            break
+                    
+                    # Check for timeout
+                    if time.time() - last_progress_update > 1800:  # 30 minutes without progress
+                        logger.warning(f"ORB-SLAM3 progress timeout - no updates for 30 minutes")
+                        process.kill()
+                        return False
+                        
+                    # Overall timeout check
+                    if time.time() - last_progress_update > timeout_seconds:
+                        logger.error(f"ORB-SLAM3 overall timeout after {timeout_seconds} seconds")
+                        process.kill()
+                        return False
+                    
+                    # Small delay to prevent busy waiting
+                    await asyncio.sleep(0.1)
+                    
+                except Exception as read_error:
+                    logger.warning(f"Error reading ORB-SLAM3 output: {str(read_error)}")
+                    break
+            
+            # Get final return code
+            return_code = process.poll()
+            logger.info(f"ORB-SLAM3 process finished with return code: {return_code}")
+            
+            # Check for trajectory files in ORB-SLAM3 base directory
+            trajectory_files = [
+                f"{self.orbslam_path}/KeyFrameTrajectory.txt",
+                f"{self.orbslam_path}/CameraTrajectory.txt"
+            ]
+            
+            found_files = []
+            for traj_file in trajectory_files:
+                if os.path.exists(traj_file):
+                    size = os.path.getsize(traj_file)
+                    logger.info(f"Trajectory file found: {traj_file} ({size} bytes)")
+                    found_files.append(traj_file)
+            
+            if found_files:
+                logger.info(f"ORB-SLAM3 completed successfully with {len(found_files)} trajectory files")
+                return True
+            else:
+                logger.error(f"No trajectory files generated")
+                return False
+                
+        except Exception as e:
+            logger.error(f"ORB-SLAM3 execution with progress monitoring failed: {str(e)}")
+            return False
+    
+    # Keep all other methods unchanged from the original file
     async def _download_video_to_server(self, s3_url: str, capture_id: int) -> Optional[str]:
         """Download video to server."""
         try:
@@ -250,14 +582,13 @@ class ORBSLAMProcessor:
             logger.info(f"EuRoC conversion complete: {len(frame_files)} frames at {fps:.2f}fps")
             logger.info(f"Sequence directory: {euroc_dir}")
             logger.info(f"Timestamps file: {timestamps_file}")
-            logger.info(f"Sample timestamps: {[f'{timestamp},{frame_file}' for timestamp, frame_file in zip(range(0, len(frame_files) * int(1000000000 / fps), int(1000000000 / fps)), frame_files[:3])]}")
             
             return sequence_dir
             
         except Exception as e:
             logger.error(f"EuRoC conversion failed: {str(e)}")
             return None
-    
+
     async def _run_orbslam(self, sequence_dir: str, capture_id: int) -> bool:
         """Run ORB-SLAM3 with EuRoC format in headless mode."""
         try:
@@ -313,7 +644,7 @@ class ORBSLAMProcessor:
                 cwd=self.orbslam_path,
                 capture_output=True, 
                 text=True,
-                timeout=600,
+                timeout=72000,  # Increased timeout to 20 hours (72000 seconds)
                 env=env  # Use headless environment
             )
             
@@ -343,7 +674,7 @@ class ORBSLAMProcessor:
                 return False
                 
         except subprocess.TimeoutExpired:
-            logger.error(f"ORB-SLAM3 execution timed out after 600 seconds")
+            logger.error(f"ORB-SLAM3 execution timed out after 72000 seconds (20 hours)")
             return False
         except Exception as e:
             logger.error(f"ORB-SLAM3 execution failed: {str(e)}")
