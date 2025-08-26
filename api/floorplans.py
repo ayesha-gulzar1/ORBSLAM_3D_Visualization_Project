@@ -9,7 +9,7 @@ from utils.logger import logger
 import time
 from PIL import Image
 import math  # Add this import for the math.sqrt function used in validation
-from models.floorplans import FloorPlanResponse, FloorPlanUpdate,ValidationRequest
+from models.floorplans import FloorPlanResponse, FloorPlanUpdate
 import io
 import os
 import fitz  

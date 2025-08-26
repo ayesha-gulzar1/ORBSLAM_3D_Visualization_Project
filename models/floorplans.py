@@ -1,6 +1,6 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional,Dict,Any
 
 # FloorPlan Models
 class FloorPlanBase(BaseModel):
@@ -66,6 +66,16 @@ class CaptureStatusResponse(BaseModel):
     start_point_y: Optional[float]
     scale_pixels_per_meter: Optional[float]
     rotation_degrees_offset: Optional[float]
+
+    trajectory_s3_urls: Optional[Dict[str, Any]] = None
+    trajectory_files_uploaded_at: Optional[datetime] = None
+    trajectory_keyframe_s3_url: Optional[str] = None
+    trajectory_json_s3_url: Optional[str] = None
+    
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
     created_at: datetime
 
     class Config:

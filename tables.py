@@ -4,6 +4,7 @@ from datetime import datetime
 from database import Base
 from utils.auth_helpers import hash_password
 from settings import settings
+from sqlalchemy.dialects.postgresql import JSONB
 
 class User(Base):
     __tablename__ = "users"
@@ -57,35 +58,41 @@ class Capture(Base):
     
     # Calibration fields for MVP
     status = Column(String, default='pending')  # pending, calibrated, processing, complete, failed
-    start_point_x = Column(Float, nullable=True)  # Start point X coordinate on floor plan
-    start_point_y = Column(Float, nullable=True)  # Start point Y coordinate on floor plan
-    scale_pixels_per_meter = Column(Float, nullable=True)  # Calculated scale from calibration
-    rotation_degrees_offset = Column(Float, nullable=True)  # Rotation offset for path alignment
+    start_point_x = Column(Float, nullable=True)
+    start_point_y = Column(Float, nullable=True)
+    scale_pixels_per_meter = Column(Float, nullable=True)
+    rotation_degrees_offset = Column(Float, nullable=True)
     
     # S3 keys for processed data
-    raw_video_s3_key_lens1 = Column(String, nullable=True)  # Raw video lens 1
-    raw_video_s3_key_lens2 = Column(String, nullable=True)  # Raw video lens 2
-    processed_path_s3_key = Column(String, nullable=True)  # Final processed path JSON
+    raw_video_s3_key_lens1 = Column(String, nullable=True)
+    raw_video_s3_key_lens2 = Column(String, nullable=True)
+    processed_path_s3_key = Column(String, nullable=True)
 
-    # 🔧 Stitching-related fields
-    stitching_status = Column(String, default='pending')  # pending, ready, processing, complete, failed
-    stitching_progress = Column(Integer, default=0)  # 0-100 progress percentage
+    # Stitching-related fields
+    stitching_status = Column(String, default='pending')
+    stitching_progress = Column(Integer, default=0)
     stitching_started_at = Column(DateTime(timezone=True), nullable=True)
     stitching_completed_at = Column(DateTime(timezone=True), nullable=True)
-    stitching_error = Column(Text, nullable=True)  # Error message if stitching failed
-    video_count = Column(Integer, default=0)  # Number of .insv files uploaded
-    auto_stitch_enabled = Column(Boolean, default=True)  # Whether auto-stitching is enabled
+    stitching_error = Column(Text, nullable=True)
+    video_count = Column(Integer, default=0)
+    auto_stitch_enabled = Column(Boolean, default=True)
 
-    # 🎥 NEW: ORB-SLAM3 processing fields
-    orbslam_status = Column(String, default='pending')  # pending, processing, completed, failed
-    orbslam_started_at = Column(DateTime(timezone=True), nullable=True)  # When ORB-SLAM3 started
-    orbslam_completed_at = Column(DateTime(timezone=True), nullable=True)  # When ORB-SLAM3 completed
-    orbslam_trajectory = Column(Text, nullable=True)  # JSON string of trajectory data
-    orbslam_keyframes = Column(Integer, default=0)  # Number of keyframes detected
-    orbslam_error = Column(Text, nullable=True)  # Error message if ORB-SLAM3 failed
-    orbslam_processing_time = Column(Float, nullable=True)  # Processing time in seconds
-    front_lens_video_s3_key = Column(String, nullable=True)  # S3 key of front lens video used
+    # ORB-SLAM3 processing fields
+    orbslam_status = Column(String, default='pending')
+    orbslam_started_at = Column(DateTime(timezone=True), nullable=True)
+    orbslam_completed_at = Column(DateTime(timezone=True), nullable=True)
+    orbslam_trajectory = Column(Text, nullable=True)
+    orbslam_keyframes = Column(Integer, default=0)
+    orbslam_error = Column(Text, nullable=True)
+    orbslam_processing_time = Column(Float, nullable=True)
+    front_lens_video_s3_key = Column(String, nullable=True)
     orbslam_floor_plan_trajectory = Column(Text, nullable=True)
+
+    # ✅ NEW: Trajectory and output file fields
+    trajectory_s3_urls = Column(JSONB, nullable=True)
+    trajectory_files_uploaded_at = Column(DateTime(timezone=True), nullable=True)
+    trajectory_keyframe_s3_url = Column(String, nullable=True)
+    trajectory_json_s3_url = Column(String, nullable=True)
 
 class StitchedVideo(Base):
     __tablename__ = "stitched_videos"
