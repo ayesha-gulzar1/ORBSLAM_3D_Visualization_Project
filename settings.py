@@ -53,11 +53,7 @@ class Settings(BaseSettings):
     # Insta360 SDK settings
     insta360_sdk_path: Optional[str] = None
     insta360_temp_dir: Optional[str] = None
-
-    # ===================================================================
-    # 🔧 FIX: DECLARE ORB-SLAM3 FIELDS HERE
-    # This is the section that was missing from your file.
-    # ===================================================================
+    
     orbslam_base_path: Optional[str] = None
     environment: str = "local_dev"
     orbslam_vocabulary: Optional[str] = None

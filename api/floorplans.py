@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
 from sqlalchemy.orm import Session
-from typing import List, Optional
+from typing import List, Optional,Dict,Any
 from database import get_db
 from tables import Project, FloorPlan, ProjectFile
 from utils.s3_helpers import enhanced_s3_manager as s3_manager  # 🚀 Use enhanced manager
@@ -8,7 +8,8 @@ from utils.auth_helpers import get_current_user
 from utils.logger import logger
 import time
 from PIL import Image
-from models.floorplans import FloorPlanResponse, FloorPlanUpdate
+import math  # Add this import for the math.sqrt function used in validation
+from models.floorplans import FloorPlanResponse, FloorPlanUpdate,ValidationRequest
 import io
 import os
 import fitz  

@@ -1,7 +1,3 @@
-"""
-ORB-SLAM3 processor that uses settings for environment detection
-"""
-
 import os
 import json
 import subprocess
