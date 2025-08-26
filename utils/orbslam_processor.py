@@ -193,14 +193,22 @@ class ORBSLAMProcessor:
         try:
             sequence_dir = f"{self.orbslam_path}/capture_{capture_id}_sequence"
             euroc_dir = f"{sequence_dir}/mav0/cam0"
-            os.makedirs(f"{euroc_dir}/data", exist_ok=True)
+            data_dir = f"{euroc_dir}/data"
+            
+            # Clean up any existing directory first
+            if os.path.exists(sequence_dir):
+                shutil.rmtree(sequence_dir)
+            
+            # Create the directory structure
+            os.makedirs(data_dir, exist_ok=True)
             
             logger.info(f"Converting video to EuRoC format...")
+            logger.info(f"Data directory: {data_dir}")
             
-            # Extract frames from video
+            # Extract frames from video to data directory
             frames_cmd = [
-                "ffmpeg", "-i", video_path, "-q:v", "2", 
-                f"{euroc_dir}/data/%010d.png"
+                "ffmpeg", "-y", "-i", video_path, "-q:v", "2", 
+                f"{data_dir}/%010d.png"
             ]
             
             result = subprocess.run(frames_cmd, capture_output=True, text=True)
@@ -225,7 +233,7 @@ class ORBSLAMProcessor:
             else:
                 fps = 30.0  # Default fallback
             
-            # Create timestamps file
+            # Create timestamps file in cam0 directory (NOT in data directory)
             timestamps_file = f"{euroc_dir}/data.csv"
             with open(timestamps_file, 'w') as f:
                 f.write("#timestamp [ns],filename\n")
@@ -234,7 +242,7 @@ class ORBSLAMProcessor:
                 increment = int(1000000000 / fps)  # nanoseconds between frames
                 
                 # Get list of generated frames
-                frame_files = sorted([f for f in os.listdir(f"{euroc_dir}/data") if f.endswith('.png')])
+                frame_files = sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])
                 
                 for frame_file in frame_files:
                     f.write(f"{timestamp},{frame_file}\n")
@@ -251,10 +259,23 @@ class ORBSLAMProcessor:
             return None
     
     async def _run_orbslam(self, sequence_dir: str, capture_id: int) -> bool:
-        """Run ORB-SLAM3 with EuRoC format."""
+        """Run ORB-SLAM3 with EuRoC format in headless mode."""
         try:
             euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
             timestamps_file = f"{euroc_cam_dir}/data.csv"
+            
+            # Verify files exist before running
+            if not os.path.exists(timestamps_file):
+                logger.error(f"Timestamps file not found: {timestamps_file}")
+                return False
+                
+            data_dir = f"{euroc_cam_dir}/data"
+            frame_count = len([f for f in os.listdir(data_dir) if f.endswith('.png')])
+            if frame_count == 0:
+                logger.error(f"No frames found in data directory: {data_dir}")
+                return False
+                
+            logger.info(f"Found {frame_count} frames for processing")
             
             cmd = [
                 self.mono_executable,
@@ -264,16 +285,24 @@ class ORBSLAMProcessor:
                 timestamps_file
             ]
             
-            logger.info(f"Starting ORB-SLAM3 with EuRoC format...")
+            # Set up headless environment
+            env = os.environ.copy()
+            env['DISPLAY'] = ''
+            env['PANGOLIN_WINDOW_URI'] = 'headless://'
+            
+            logger.info(f"Starting ORB-SLAM3 with EuRoC format (headless)...")
             logger.info(f"Command: {' '.join(cmd)}")
             logger.info(f"Working directory: {self.orbslam_path}")
+            logger.info(f"Cam directory: {euroc_cam_dir}")
+            logger.info(f"Timestamps: {timestamps_file}")
             
             result = subprocess.run(
                 cmd, 
-                cwd=self.orbslam_path,  # Run from ORB-SLAM3 base directory
+                cwd=self.orbslam_path,
                 capture_output=True, 
                 text=True,
-                timeout=600  # Increased timeout for processing frames
+                timeout=600,
+                env=env  # Use headless environment
             )
             
             logger.info(f"ORB-SLAM3 return code: {result.returncode}")
@@ -287,15 +316,23 @@ class ORBSLAMProcessor:
                 f"{self.orbslam_path}/CameraTrajectory.txt"
             ]
             
+            found_files = []
             for traj_file in trajectory_files:
                 if os.path.exists(traj_file):
                     size = os.path.getsize(traj_file)
                     logger.info(f"Trajectory file found: {traj_file} ({size} bytes)")
-                    return True
+                    found_files.append(traj_file)
             
-            logger.error(f"No trajectory files generated")
-            return False
+            if found_files:
+                logger.info(f"ORB-SLAM3 completed successfully with {len(found_files)} trajectory files")
+                return True
+            else:
+                logger.error(f"No trajectory files generated")
+                return False
                 
+        except subprocess.TimeoutExpired:
+            logger.error(f"ORB-SLAM3 execution timed out after 600 seconds")
+            return False
         except Exception as e:
             logger.error(f"ORB-SLAM3 execution failed: {str(e)}")
             return False

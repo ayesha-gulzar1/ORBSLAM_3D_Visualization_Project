@@ -36,7 +36,7 @@ class TrajectoryMapper:
             logger.info(f"📍 Mapping trajectory: Start=({start_x}, {start_y}), Scale={scale:.2f} px/m")
             
             # Get trajectory points
-            trajectory_points = orbslam_trajectory.get('camera_trajectory', [])
+            trajectory_points = orbslam_trajectory.get('keyframe_trajectory', [])
             if not trajectory_points:
                 logger.warning("❌ No trajectory points found")
                 return None
@@ -137,8 +137,8 @@ class TrajectoryMapper:
         total_distance = 0.0
         
         for i in range(1, len(trajectory_points)):
-            prev_point = trajectory_points[i-1]['position']
-            curr_point = trajectory_points[i]['position']
+            prev_point = trajectory_points[i-1]  # Fixed: direct access
+            curr_point = trajectory_points[i]    # Fixed: direct access
             
             dx = curr_point['x'] - prev_point['x']
             dy = curr_point['y'] - prev_point['y']
@@ -148,16 +148,16 @@ class TrajectoryMapper:
             total_distance += distance
         
         return total_distance
-    
+
     @staticmethod
     def _calculate_3d_bounds(trajectory_points: List[Dict]) -> Dict[str, float]:
         """Calculate bounding box of 3D trajectory."""
         if not trajectory_points:
             return {}
         
-        x_coords = [p['position']['x'] for p in trajectory_points]
-        y_coords = [p['position']['y'] for p in trajectory_points]
-        z_coords = [p['position']['z'] for p in trajectory_points]
+        x_coords = [p['x'] for p in trajectory_points]  # Fixed: direct access
+        y_coords = [p['y'] for p in trajectory_points]  # Fixed: direct access
+        z_coords = [p['z'] for p in trajectory_points]  # Fixed: direct access
         
         return {
             "x_min": min(x_coords), "x_max": max(x_coords),
@@ -167,7 +167,7 @@ class TrajectoryMapper:
             "height_meters": max(y_coords) - min(y_coords),
             "depth_meters": max(z_coords) - min(z_coords)
         }
-    
+        
     @staticmethod
     def _create_visualization_data(mapped_points: List[Dict]) -> Dict[str, Any]:
         """Create data for frontend visualization."""
