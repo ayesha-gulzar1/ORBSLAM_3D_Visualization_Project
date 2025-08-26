@@ -236,8 +236,7 @@ class ORBSLAMProcessor:
             # Create timestamps file in cam0 directory (NOT in data directory)
             timestamps_file = f"{euroc_dir}/data.csv"
             with open(timestamps_file, 'w') as f:
-                f.write("#timestamp [ns],filename\n")
-                
+                # Remove header line - ORB-SLAM3 expects only data lines
                 timestamp = 0
                 increment = int(1000000000 / fps)  # nanoseconds between frames
                 
@@ -251,6 +250,7 @@ class ORBSLAMProcessor:
             logger.info(f"EuRoC conversion complete: {len(frame_files)} frames at {fps:.2f}fps")
             logger.info(f"Sequence directory: {euroc_dir}")
             logger.info(f"Timestamps file: {timestamps_file}")
+            logger.info(f"Sample timestamps: {[f'{timestamp},{frame_file}' for timestamp, frame_file in zip(range(0, len(frame_files) * int(1000000000 / fps), int(1000000000 / fps)), frame_files[:3])]}")
             
             return sequence_dir
             
@@ -277,12 +277,23 @@ class ORBSLAMProcessor:
                 
             logger.info(f"Found {frame_count} frames for processing")
             
+            # Debug: Verify directory structure
+            logger.info(f"Directory structure verification:")
+            logger.info(f"  Sequence dir: {sequence_dir}")
+            logger.info(f"  Cam dir: {euroc_cam_dir}")
+            logger.info(f"  Data dir: {data_dir}")
+            logger.info(f"  Timestamps: {timestamps_file}")
+            logger.info(f"  Sample frames: {sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])[:5]}")
+            
+            # Fix: ORB-SLAM3 mono_euroc expects: executable vocab config sequence_dir camera_dir
+            # sequence_dir should be the base directory containing mav0
+            # camera_dir should be the specific camera directory (mav0/cam0)
             cmd = [
                 self.mono_executable,
                 self.vocabulary_path,
                 self.config_path,
-                euroc_cam_dir,
-                timestamps_file
+                sequence_dir,  # Base sequence directory containing mav0
+                "mav0/cam0"    # Camera directory relative to sequence_dir
             ]
             
             # Set up headless environment
@@ -293,8 +304,9 @@ class ORBSLAMProcessor:
             logger.info(f"Starting ORB-SLAM3 with EuRoC format (headless)...")
             logger.info(f"Command: {' '.join(cmd)}")
             logger.info(f"Working directory: {self.orbslam_path}")
-            logger.info(f"Cam directory: {euroc_cam_dir}")
-            logger.info(f"Timestamps: {timestamps_file}")
+            logger.info(f"Sequence directory: {sequence_dir}")
+            logger.info(f"Camera directory: mav0/cam0")
+            logger.info(f"Timestamps file: {timestamps_file}")
             
             result = subprocess.run(
                 cmd, 
