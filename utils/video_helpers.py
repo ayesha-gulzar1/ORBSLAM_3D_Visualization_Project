@@ -2,14 +2,15 @@ from sqlalchemy.orm import Session
 from typing import Optional, Dict, Any, List
 from tables import ProjectFile, Capture
 from utils.logger import logger
+import re
 
 
 class VideoHelper:
-    """Helper class for video-related operations with immediate front lens detection."""
+    """Helper class for video-related operations with corrected front lens detection."""
     
     @staticmethod
     def get_all_videos_for_capture(capture_id: int, db: Session) -> List[ProjectFile]:
-      
+        """Get all video files for a capture."""
         try:
             video_files = db.query(ProjectFile).filter(
                 ProjectFile.capture_id == capture_id,
@@ -26,29 +27,72 @@ class VideoHelper:
 
     @staticmethod
     def is_front_lens_video(filename: str) -> bool:
-      
-        try:
-            if filename and '00' in filename:
-                logger.info(f"✅ Front lens video detected: {filename}")
-                return True
-            else:
-                logger.info(f"📹 Regular video (not front lens): {filename}")
-                return False
-                
-        except Exception as e:
-            logger.error(f"Error checking if video is front lens: {str(e)}")
+        """
+        CORRECTED: Properly detect front lens videos from Insta360 cameras.
+        
+        Front lens videos contain _00_ pattern
+        Back lens videos contain _10_ pattern
+        
+        Examples:
+        - VID_20250721_145813_00_002.insv -> FRONT LENS (True)
+        - VID_20250721_145813_10_002.insv -> BACK LENS (False)
+        """
+        if not filename:
             return False
+            
+        # Must be an Insta360 video file
+        if not filename.lower().endswith('.insv'):
+            return False
+        
+        filename_lower = filename.lower()
+        
+        # CRITICAL FIX: Check for _00_ pattern (front lens)
+        if '_00_' in filename_lower:
+            logger.info(f"FRONT LENS video detected: {filename}")
+            return True
+        
+        # Explicitly check for back lens pattern to be sure
+        if '_10_' in filename_lower:
+            logger.info(f"BACK LENS video (not front): {filename}")
+            return False
+        
+        # If no clear pattern, default to False
+        logger.warning(f"Unknown lens type for video: {filename}")
+        return False
+
+    @staticmethod
+    def get_lens_type(filename: str) -> Optional[str]:
+        """
+        Determine the lens type from filename.
+        
+        Returns:
+            'front', 'back', or None if undetermined
+        """
+        if not filename or not filename.lower().endswith('.insv'):
+            return None
+            
+        filename_lower = filename.lower()
+        
+        # Check for front lens (_00_)
+        if '_00_' in filename_lower:
+            return 'front'
+        
+        # Check for back lens (_10_)
+        if '_10_' in filename_lower:
+            return 'back'
+        
+        return None
 
     @staticmethod
     def find_front_lens_video(video_files: List[ProjectFile]) -> Optional[ProjectFile]:
-      
+        """Find the front lens video from a list of video files."""
         try:
             for video_file in video_files:
                 if VideoHelper.is_front_lens_video(video_file.file_name):
                     logger.info(f"Found front lens video: {video_file.file_name}")
                     return video_file
             
-            logger.warning("No front lens video (with '00') found in provided files")
+            logger.warning("No front lens video (with '_00_') found in provided files")
             return None
             
         except Exception as e:
@@ -57,7 +101,7 @@ class VideoHelper:
 
     @staticmethod
     def get_front_lens_video_for_capture(capture_id: int, db: Session) -> Optional[Dict[str, Any]]:
-     
+        """Get the front lens video for a capture."""
         try:
             # Get all videos for this capture
             video_files = VideoHelper.get_all_videos_for_capture(capture_id, db)
@@ -66,7 +110,7 @@ class VideoHelper:
                 logger.warning(f"No videos found for capture {capture_id}")
                 return None
             
-            # Find front lens video (regardless of total count)
+            # Find front lens video
             front_lens_video = VideoHelper.find_front_lens_video(video_files)
             
             if not front_lens_video:
@@ -83,21 +127,13 @@ class VideoHelper:
     @staticmethod
     def get_front_lens_video_immediate(capture_id: int, filename: str, db: Session) -> Optional[Dict[str, Any]]:
         """
-        Get the front lens video for a capture immediately after upload.
-        This doesn't require multiple videos, just finds the front lens video that was just uploaded.
-        
-        Args:
-            capture_id: The ID of the capture
-            filename: The filename that was just uploaded
-            db: Database session
-            
-        Returns:
-            Dictionary containing front lens video info or None if not found
+        Get the front lens video immediately after upload.
+        CORRECTED: Uses proper detection logic.
         """
         try:
-            # First check if the uploaded file is a front lens video
+            # CRITICAL: Use corrected detection logic
             if not VideoHelper.is_front_lens_video(filename):
-                logger.info(f"📹 Uploaded file is not a front lens video: {filename}")
+                logger.info(f"Uploaded file is NOT a front lens video: {filename}")
                 return None
             
             # Find the video file that was just uploaded
@@ -108,10 +144,10 @@ class VideoHelper:
             ).first()
             
             if video_file:
-                logger.info(f"✅ Found front lens video immediately: {video_file.file_name}")
+                logger.info(f"Found front lens video immediately: {video_file.file_name}")
                 return VideoHelper.convert_video_to_response(video_file)
             else:
-                logger.warning(f"⚠️ Could not find uploaded front lens video in database: {filename}")
+                logger.warning(f"Could not find uploaded front lens video in database: {filename}")
                 return None
                 
         except Exception as e:
@@ -120,15 +156,7 @@ class VideoHelper:
 
     @staticmethod
     def convert_video_to_response(video_file: ProjectFile) -> Dict[str, Any]:
-        """
-        Convert ProjectFile object to response dictionary.
-        
-        Args:
-            video_file: ProjectFile object
-            
-        Returns:
-            Dictionary containing video information
-        """
+        """Convert ProjectFile object to response dictionary."""
         return {
             "id": video_file.id,
             "file_name": video_file.file_name,
@@ -136,14 +164,16 @@ class VideoHelper:
             "s3_key": video_file.s3_key,
             "file_size": video_file.file_size,
             "file_type": video_file.file_type,
+            "project_id": video_file.project_id,
             "created_at": video_file.created_at,
             "uploaded_at": video_file.uploaded_at,
-            "is_front_lens": VideoHelper.is_front_lens_video(video_file.file_name)
+            "is_front_lens": VideoHelper.is_front_lens_video(video_file.file_name),
+            "lens_type": VideoHelper.get_lens_type(video_file.file_name)
         }
 
     @staticmethod
     def count_videos_for_capture(capture_id: int, db: Session) -> int:
-       
+        """Count total video files for a capture."""
         try:
             video_count = db.query(ProjectFile).filter(
                 ProjectFile.capture_id == capture_id,
@@ -159,101 +189,100 @@ class VideoHelper:
             return 0
 
     @staticmethod
-    def check_front_lens_when_two_videos(capture_id: int, db: Session) -> Optional[Dict[str, Any]]:
-        try:
-            # Count videos
-            video_count = VideoHelper.count_videos_for_capture(capture_id, db)
-            
-            # Only proceed if we have exactly 2 videos
-            if video_count == 2:
-                logger.info(f"✅ LEGACY: Capture {capture_id} has 2 videos, looking for front lens video")
-                return VideoHelper.get_front_lens_video_for_capture(capture_id, db)
-            else:
-                logger.info(f"⏳ LEGACY: Capture {capture_id} does not have 2 videos yet ({video_count} videos)")
-                return None
-                
-        except Exception as e:
-            logger.error(f"Error checking videos for capture {capture_id}: {str(e)}")
-            return None
-
-    @staticmethod
-    def get_video_summary_for_capture(capture_id: int, db: Session) -> Dict[str, Any]:
+    def analyze_capture_videos(capture_id: int, db: Session) -> Dict[str, Any]:
         """
-        Get comprehensive video summary for a capture.
-        
-        Args:
-            capture_id: The ID of the capture
-            db: Database session
-            
-        Returns:
-            Dictionary containing video summary
-        """
-        try:
-            video_count = VideoHelper.count_videos_for_capture(capture_id, db)
-            front_lens_video = VideoHelper.get_front_lens_video_for_capture(capture_id, db)
-            
-            return {
-                "total_videos": video_count,
-                "has_front_lens_video": front_lens_video is not None,
-                "front_lens_video": front_lens_video,
-                "ready_for_processing": front_lens_video is not None,  # Changed: no longer requires 2 videos
-                "ready_for_stitching": video_count >= 2,  # Stitching still requires 2 videos
-                "videos_needed_for_stitching": max(0, 2 - video_count)
-            }
-            
-        except Exception as e:
-            logger.error(f"Error getting video summary for capture {capture_id}: {str(e)}")
-            return {
-                "total_videos": 0,
-                "has_front_lens_video": False,
-                "front_lens_video": None,
-                "ready_for_processing": False,
-                "ready_for_stitching": False,
-                "videos_needed_for_stitching": 2
-            }
-
-    @staticmethod
-    def get_all_video_info_for_capture(capture_id: int, db: Session) -> Dict[str, Any]:
-        """
-        Get detailed information about all videos for a capture.
-        
-        Args:
-            capture_id: The ID of the capture
-            db: Database session
-            
-        Returns:
-            Dictionary containing detailed video information
+        ENHANCED: Comprehensive analysis of videos for a capture.
         """
         try:
             all_videos = VideoHelper.get_all_videos_for_capture(capture_id, db)
-            front_lens_video = None
-            back_lens_videos = []
+            
+            analysis = {
+                'total_videos': len(all_videos),
+                'front_lens_videos': [],
+                'back_lens_videos': [],
+                'unknown_videos': [],
+                'has_front_lens': False,
+                'has_back_lens': False,
+                'ready_for_slam': False,
+                'ready_for_stitching': False,
+                'recommended_front_lens': None,
+                'video_details': []
+            }
             
             for video in all_videos:
+                lens_type = VideoHelper.get_lens_type(video.file_name)
                 video_info = VideoHelper.convert_video_to_response(video)
-                if VideoHelper.is_front_lens_video(video.file_name):
-                    front_lens_video = video_info
+                analysis['video_details'].append(video_info)
+                
+                if lens_type == 'front':
+                    analysis['front_lens_videos'].append(video_info)
+                elif lens_type == 'back':
+                    analysis['back_lens_videos'].append(video_info)
                 else:
-                    back_lens_videos.append(video_info)
+                    analysis['unknown_videos'].append(video_info)
             
-            return {
-                "total_videos": len(all_videos),
-                "front_lens_video": front_lens_video,
-                "back_lens_videos": back_lens_videos,
-                "has_front_lens": front_lens_video is not None,
-                "has_back_lens": len(back_lens_videos) > 0,
-                "ready_for_orbslam": front_lens_video is not None,
-                "ready_for_stitching": len(all_videos) >= 2
-            }
+            # Set flags
+            analysis['has_front_lens'] = len(analysis['front_lens_videos']) > 0
+            analysis['has_back_lens'] = len(analysis['back_lens_videos']) > 0
+            analysis['ready_for_slam'] = analysis['has_front_lens']
+            analysis['ready_for_stitching'] = len(all_videos) >= 2
+            
+            # Set recommended front lens video
+            if analysis['front_lens_videos']:
+                analysis['recommended_front_lens'] = analysis['front_lens_videos'][0]
+            
+            logger.info(f"Video analysis for capture {capture_id}: "
+                       f"Front={len(analysis['front_lens_videos'])}, "
+                       f"Back={len(analysis['back_lens_videos'])}, "
+                       f"Unknown={len(analysis['unknown_videos'])}")
+            
+            return analysis
             
         except Exception as e:
-            logger.error(f"Error getting all video info for capture {capture_id}: {str(e)}")
+            logger.error(f"Error analyzing videos for capture {capture_id}: {str(e)}")
             return {
-                "total_videos": 0,
-                "front_lens_video": None,
-                "back_lens_videos": [],
-                "has_front_lens": False,
-                "has_back_lens": False,
-                "ready_for_orbslam": False,
-                "ready_for_stitching": False
+                'total_videos': 0,
+                'front_lens_videos': [],
+                'back_lens_videos': [],
+                'unknown_videos': [],
+                'has_front_lens': False,
+                'has_back_lens': False,
+                'ready_for_slam': False,
+                'ready_for_stitching': False,
+                'recommended_front_lens': None,
+                'video_details': []
             }
+
+    @staticmethod
+    def validate_video_for_slam(filename: str) -> Dict[str, Any]:
+        """
+        Validate if a video file is suitable for SLAM processing.
+        """
+        validation = {
+            'is_valid': False,
+            'is_front_lens': False,
+            'lens_type': None,
+            'filename': filename,
+            'issues': []
+        }
+        
+        if not filename:
+            validation['issues'].append("No filename provided")
+            return validation
+        
+        if not filename.lower().endswith('.insv'):
+            validation['issues'].append("Not an Insta360 video file (.insv)")
+            return validation
+        
+        lens_type = VideoHelper.get_lens_type(filename)
+        validation['lens_type'] = lens_type
+        validation['is_front_lens'] = lens_type == 'front'
+        
+        if lens_type == 'front':
+            validation['is_valid'] = True
+        elif lens_type == 'back':
+            validation['issues'].append("Back lens video - not suitable for SLAM")
+        else:
+            validation['issues'].append("Unknown lens type - cannot determine suitability")
+        
+        return validation

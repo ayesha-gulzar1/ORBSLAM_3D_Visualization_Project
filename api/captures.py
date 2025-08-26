@@ -329,6 +329,7 @@ async def delete_capture(
         logger.error(f"Error deleting capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to delete capture: {str(e)}")
 
+
 # ============ ENHANCED UPLOAD ENDPOINTS ============
 @router.post("/{capture_id}/upload-calibrated", response_model=FileUploadResponse)
 async def upload_file_to_calibrated_capture_enhanced(
@@ -337,14 +338,14 @@ async def upload_file_to_calibrated_capture_enhanced(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """🚀 ENHANCED: Upload files with concurrent multipart and real-time progress tracking."""
+    """ENHANCED: Upload files with concurrent multipart and real-time progress tracking."""
     start_time = time.time()  # Start the timer to track total upload time
     user_id = current_user.get('user_id')
     
     if not file or not file.filename:
         raise HTTPException(status_code=400, detail="No file provided")
     
-    # 🚀 ENHANCED: File size detection and progress setup
+    # ENHANCED: File size detection and progress setup
     file_size = await s3_manager.get_upload_file_size(file)
     file_size_gb = file_size / (1024**3) if file_size > 0 else 0
     
@@ -352,7 +353,7 @@ async def upload_file_to_calibrated_capture_enhanced(
     progress_callback = create_progress_callback(capture_id, file.filename)
     progress_callback(0, "Initializing upload...")
     
-    logger.info(f"🚀 ENHANCED UPLOAD START: User {user_id} uploading '{file.filename}' ({file_size_gb:.2f}GB) to capture {capture_id}")
+    logger.info(f"ENHANCED UPLOAD START: User {user_id} uploading '{file.filename}' ({file_size_gb:.2f}GB) to capture {capture_id}")
     
     try:
         # Existing validation (keep as is)
@@ -367,32 +368,32 @@ async def upload_file_to_calibrated_capture_enhanced(
         if not is_supported:
             raise HTTPException(status_code=400, detail=f"Only Insta360 files are supported")
 
-        logger.info(f"✅ VALIDATION PASSED: {file.filename}")
+        logger.info(f"VALIDATION PASSED: {file.filename}")
         progress_callback(5, "Validation complete, starting upload...")
 
-        # 🚀 ENHANCED: Use new enhanced upload methods
+        # ENHANCED: Use new enhanced upload methods
         if file_size > 1024 * 1024 * 1024:  # If > 1GB
-            logger.info(f"📤 ENHANCED LARGE FILE UPLOAD: {file.filename}")
+            logger.info(f"ENHANCED LARGE FILE UPLOAD: {file.filename}")
             upload_info = await s3_manager.upload_large_video_to_capture_enhanced(
                 file, capture.project_id, capture_id, file_category, file_size, progress_callback
             )
         else:
-            logger.info(f"📁 ENHANCED STANDARD UPLOAD: {file.filename}")
+            logger.info(f"ENHANCED STANDARD UPLOAD: {file.filename}")
             upload_info = await s3_manager.upload_file_to_capture_enhanced(
                 file, capture.project_id, capture_id, file_category, progress_callback
             )
 
         if not upload_info:
             progress_callback(0, "Upload failed")
-            logger.error(f"❌ S3 UPLOAD FAILED: {file.filename}")
+            logger.error(f"S3 UPLOAD FAILED: {file.filename}")
             raise HTTPException(status_code=500, detail="Failed to upload file to S3")
 
         progress_callback(95, "Creating database record...")
-        logger.info(f"✅ S3 UPLOAD SUCCESS: {file.filename} - Method: {upload_info.get('upload_method', 'unknown')}")
+        logger.info(f"S3 UPLOAD SUCCESS: {file.filename} - Method: {upload_info.get('upload_method', 'unknown')}")
 
-        # 🔧 Database record creation
+        # Database record creation
         try:
-            logger.info(f"💾 CREATING DB RECORD: {file.filename}")
+            logger.info(f"CREATING DB RECORD: {file.filename}")
             
             db_file = ProjectFile(
                 project_id=capture.project_id,
@@ -408,11 +409,11 @@ async def upload_file_to_calibrated_capture_enhanced(
             db.commit()
             db.refresh(db_file)
             
-            logger.info(f"✅ DB RECORD CREATED: File ID {db_file.id}")
+            logger.info(f"DB RECORD CREATED: File ID {db_file.id}")
             progress_callback(98, "Database record created...")
             
         except Exception as db_error:
-            logger.error(f"❌ DB RECORD FAILED: {str(db_error)}")
+            logger.error(f"DB RECORD FAILED: {str(db_error)}")
             progress_callback(0, "Database error")
             # Clean up S3 upload
             try:
@@ -421,8 +422,8 @@ async def upload_file_to_calibrated_capture_enhanced(
                 pass
             raise HTTPException(status_code=500, detail="Failed to save file record")
 
-        # 🔧 Update capture status
-        logger.info(f"🔍 UPDATING CAPTURE STATUS")
+        # Update capture status
+        logger.info(f"UPDATING CAPTURE STATUS")
         
         video_count = db.query(ProjectFile).filter(
             ProjectFile.capture_id == capture_id,
@@ -437,27 +438,29 @@ async def upload_file_to_calibrated_capture_enhanced(
         
         # Commit status change first
         db.commit()
-        logger.info(f"✅ CAPTURE UPDATED: Status={capture.status}, Videos={video_count}")
+        logger.info(f"CAPTURE UPDATED: Status={capture.status}, Videos={video_count}")
 
-        # 🎥 IMMEDIATE Front lens video detection and ORB-SLAM3 processing
+        # CORRECTED: Enhanced front lens video detection and ORB-SLAM3 processing
         front_lens_detection_result = None
         orbslam_trajectory = None
 
         try:
-            # Check if the current uploaded file is a front lens video
-            is_front_lens = VideoHelper.is_front_lens_video(file.filename)
+            # CRITICAL FIX: Validate the uploaded video for SLAM suitability
+            validation = VideoHelper.validate_video_for_slam(file.filename)
             
-            if is_front_lens:
-                logger.info(f"🎥 FRONT LENS VIDEO DETECTED IMMEDIATELY: {file.filename} for capture {capture_id}")
+            logger.info(f"VIDEO VALIDATION: {file.filename} -> {validation}")
+            
+            if validation['is_valid'] and validation['is_front_lens']:
+                logger.info(f"VALID FRONT LENS VIDEO: {file.filename} for capture {capture_id}")
                 
                 # Get the front lens video info from database (the one we just uploaded)
-                front_lens_video = VideoHelper.get_front_lens_video_for_capture(capture_id, db)
+                front_lens_video = VideoHelper.get_front_lens_video_immediate(capture_id, file.filename, db)
                 
                 if front_lens_video:
-                    logger.info(f"📍 Front lens video URL: {front_lens_video['s3_url']}")
+                    logger.info(f"Front lens video URL: {front_lens_video['s3_url']}")
                     
-                    # 🚀 AUTOMATICALLY TRIGGER ORB-SLAM3 PROCESSING IMMEDIATELY
-                    logger.info(f"🔥 Starting immediate ORB-SLAM3 processing for front lens video in capture {capture_id}")
+                    # AUTOMATICALLY TRIGGER ORB-SLAM3 PROCESSING IMMEDIATELY
+                    logger.info(f"Starting immediate ORB-SLAM3 processing for validated front lens video in capture {capture_id}")
                     
                     # Update capture status to show ORB-SLAM processing started
                     capture.orbslam_status = 'processing'
@@ -474,16 +477,25 @@ async def upload_file_to_calibrated_capture_enhanced(
                     )
                     
                     front_lens_detection_result = front_lens_video
-                    logger.info(f"✅ ORB-SLAM3 processing started immediately for front lens video in capture {capture_id}")
+                    logger.info(f"ORB-SLAM3 processing started for validated front lens video in capture {capture_id}")
                 else:
-                    logger.warning(f"⚠️ Could not retrieve front lens video info from database for capture {capture_id}")
-            else:
-                logger.info(f"📹 Non-front lens video uploaded: {file.filename} (ORB-SLAM3 not triggered)")
+                    logger.warning(f"Could not retrieve front lens video info from database for capture {capture_id}")
+                    
+            elif validation['lens_type'] == 'back':
+                logger.info(f"BACK LENS VIDEO uploaded: {file.filename} - ORB-SLAM3 will NOT be triggered")
+                logger.info(f"This is correct behavior - SLAM only processes front lens videos")
                 
-        except Exception as front_lens_error:
-            logger.error(f"⚠️ FRONT LENS DETECTION ERROR: {str(front_lens_error)}")
+            elif not validation['is_valid']:
+                logger.info(f"NON-SLAM VIDEO uploaded: {file.filename}")
+                logger.info(f"Validation issues: {validation['issues']}")
+                
+            else:
+                logger.info(f"UNKNOWN VIDEO TYPE uploaded: {file.filename} - ORB-SLAM3 not triggered")
+                
+        except Exception as validation_error:
+            logger.error(f"VIDEO VALIDATION ERROR: {str(validation_error)}")
 
-        # 🔧 Auto-stitching logic (keep existing - still requires 2 videos)
+        # Auto-stitching logic (keep existing - still requires 2 videos)
         auto_stitch_triggered = False
 
         should_trigger_stitching = (
@@ -493,7 +505,7 @@ async def upload_file_to_calibrated_capture_enhanced(
         )
 
         if should_trigger_stitching:
-            logger.info(f"🚀 AUTO-STITCH TRIGGER: {video_count} videos ready")
+            logger.info(f"AUTO-STITCH TRIGGER: {video_count} videos ready")
             
             try:
                 # Update stitching status
@@ -511,25 +523,26 @@ async def upload_file_to_calibrated_capture_enhanced(
                 asyncio.create_task(auto_stitch_function(capture_id, capture.project_id))
                 auto_stitch_triggered = True
                 
-                logger.info(f"✅ BACKGROUND STITCHING STARTED: Capture {capture_id}")
+                logger.info(f"BACKGROUND STITCHING STARTED: Capture {capture_id}")
                 
             except Exception as stitch_error:
-                logger.error(f"⚠️ AUTO-STITCH START FAILED: {str(stitch_error)}")
+                logger.error(f"AUTO-STITCH START FAILED: {str(stitch_error)}")
                 capture.stitching_status = 'failed'
                 capture.stitching_error = f"Failed to start: {str(stitch_error)}"
                 db.commit()
 
-        # 🚀 Enhanced response with detailed metrics
+        # Enhanced response with detailed metrics
         total_elapsed = time.time() - start_time  # Calculate total upload time
         upload_time_seconds = total_elapsed  # Total time for the upload
-        average_speed_mbps = (file_size / (1024**2)) / upload_time_seconds  # Calculate upload speed in Mbps
+        average_speed_mbps = (file_size / (1024**2)) / upload_time_seconds if upload_time_seconds > 0 else 0
 
         progress_callback(100, "Upload completed successfully!")
         
-        logger.info(f"🎉 ENHANCED UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
+        logger.info(f"ENHANCED UPLOAD COMPLETE: {file.filename} in {total_elapsed:.2f}s")
         
-        # Check if current uploaded file is front lens
-        is_current_file_front_lens = VideoHelper.is_front_lens_video(file.filename)
+        # CORRECTED: Get proper validation results for response
+        video_validation = VideoHelper.validate_video_for_slam(file.filename)
+        is_current_file_front_lens = video_validation['is_front_lens']
 
         # SINGLE response data section (removed duplicates)
         response_data = {
@@ -541,15 +554,17 @@ async def upload_file_to_calibrated_capture_enhanced(
             "capture_status": capture.status,
             "total_processing_time_seconds": round(total_elapsed, 2),
             
-            # 🎥 UPDATED: Front lens video detection results
+            # CORRECTED: Front lens video detection results
             "is_front_lens_video": is_current_file_front_lens,
+            "lens_type": video_validation['lens_type'],
+            "video_validation": video_validation,
             "front_lens_video_detected": front_lens_detection_result is not None,
             "front_lens_video": front_lens_detection_result,
             "orbslam_triggered_immediately": front_lens_detection_result is not None,
             "has_two_videos": video_count >= 2,
             "ready_for_front_lens_processing": front_lens_detection_result is not None,
             
-            # 🔥 UPDATED: ORB-SLAM3 processing status
+            # ORB-SLAM3 processing status
             "orbslam_processing_started": front_lens_detection_result is not None,
             "orbslam_status": capture.orbslam_status if hasattr(capture, 'orbslam_status') else 'pending',
             
@@ -570,9 +585,8 @@ async def upload_file_to_calibrated_capture_enhanced(
     except Exception as e:
         total_elapsed = time.time() - start_time
         progress_callback(0, f"Upload failed: {str(e)}")
-        logger.error(f"❌ ENHANCED UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
+        logger.error(f"ENHANCED UPLOAD ERROR: {file.filename} after {total_elapsed:.2f}s - {str(e)}")
         raise HTTPException(status_code=500, detail=f"Upload failed: {str(e)}")
-
 # ++++++++++++++++++++++++++++++++++++++++++++++++++++++=Monitor ORBSLAM3
 
 
