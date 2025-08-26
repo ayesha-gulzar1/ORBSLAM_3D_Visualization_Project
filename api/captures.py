@@ -673,7 +673,12 @@ def get_capture_trajectory(
             floor_plan_data = json.loads(capture.orbslam_floor_plan_trajectory)
             stats = floor_plan_data.get("trajectory", {}).get("statistics", {})
         
-        logger.info(f"✅ Retrieved trajectory for capture {capture_id}")
+        # Include S3 file URLs if available
+        s3_files = {}
+        if capture.trajectory_s3_urls:
+            s3_files = json.loads(capture.trajectory_s3_urls)
+        
+        logger.info(f"Retrieved trajectory for capture {capture_id}")
         
         return {
             "capture_id": capture_id,
@@ -685,6 +690,12 @@ def get_capture_trajectory(
             },
             "trajectory_data": trajectory_data,
             "statistics": stats,
+            "s3_files": s3_files,  # NEW: Include S3 file URLs
+            "direct_download_urls": {   # NEW: Direct access URLs
+                "camera_trajectory": capture.trajectory_camera_s3_url,
+                "keyframe_trajectory": capture.trajectory_keyframe_s3_url,
+                "trajectory_json": capture.trajectory_json_s3_url
+            },
             "message": "Trajectory data retrieved successfully"
         }
         
@@ -693,7 +704,7 @@ def get_capture_trajectory(
     except Exception as e:
         logger.error(f"Error retrieving trajectory for capture {capture_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve trajectory: {str(e)}")
-
+    
 @router.get("/{capture_id}/trajectory/floor-plan")
 def get_floor_plan_trajectory(
     capture_id: int,
@@ -975,35 +986,58 @@ def get_captures_by_floor_plan(
         raise HTTPException(status_code=500, detail=f"Failed to retrieve captures: {str(e)}")
 
 
-# PASTE THIS ENTIRE FUNCTION TO REPLACE THE OLD ONE IN captures.py
-
 async def process_orbslam_background(front_lens_video: dict, capture_id: int):
-    """Enhanced background task to process ORB-SLAM3 and map to floor plan."""
+    """Enhanced background task to process ORB-SLAM3 and map to floor plan with S3 storage."""
     
     # Use Python's standard library for timezone-aware datetimes
     from datetime import timezone
 
     db = next(get_db())
     try:
-        logger.info(f"🔥 Background ORB-SLAM3 processing started for capture {capture_id}")
+        logger.info(f"Background ORB-SLAM3 processing started for capture {capture_id}")
         
         # Get capture data for calibration info
         capture = db.query(Capture).filter(Capture.id == capture_id).first()
         if not capture:
-            logger.error(f"❌ Capture {capture_id} not found")
+            logger.error(f"Capture {capture_id} not found")
             return
         
         # Process with ORB-SLAM3
         trajectory = await orbslam_processor.process_video(front_lens_video, capture_id)
         
         if trajectory and trajectory.get('status') != 'skipped':
-            # ✅ Real trajectory processing (when on Ubuntu server)
+            # Real trajectory processing (when on Ubuntu server)
             capture.orbslam_status = 'completed'
-            capture.orbslam_trajectory = json.dumps(trajectory)
-            capture.orbslam_keyframes = len(trajectory.get('camera_trajectory', []))
             
-            # 🔧 FIX: Use timezone-aware datetime from Python's standard library
+            # 🔻 CHANGED: The key from the processor is now 'keyframe_trajectory'
+            capture.orbslam_trajectory = json.dumps(trajectory) 
+            capture.orbslam_keyframes = len(trajectory.get('keyframe_trajectory', []))
+            
+            # Use timezone-aware datetime from Python's standard library
             capture.orbslam_completed_at = datetime.now(timezone.utc)
+            
+            # Store S3 URLs in database
+            if trajectory.get('s3_files'):
+                capture.trajectory_s3_urls = json.dumps(trajectory['s3_files'])
+                capture.trajectory_files_uploaded_at = datetime.now(timezone.utc)
+                
+                # Store individual URLs for easy access
+                s3_files = trajectory['s3_files']
+                
+                # 🔻 REMOVED: No longer saving the camera_trajectory_s3_url
+                # if 'camera_trajectory' in s3_files:
+                #     capture.trajectory_camera_s3_url = s3_files['camera_trajectory']['s3_url']
+
+                if 'keyframe_trajectory' in s3_files:
+                    capture.trajectory_keyframe_s3_url = s3_files['keyframe_trajectory']['s3_url']
+                if 'trajectory_json' in s3_files:
+                    capture.trajectory_json_s3_url = s3_files['trajectory_json']['s3_url']
+                
+                logger.info(f"S3 trajectory URLs saved to database for capture {capture_id}")
+                
+                # Log the public URLs
+                for file_type, file_info in s3_files.items():
+                    logger.info(f"{file_type}: {file_info['s3_url']}")
             
             # Calculate processing time
             if capture.orbslam_started_at:
@@ -1011,11 +1045,11 @@ async def process_orbslam_background(front_lens_video: dict, capture_id: int):
                 start_time = capture.orbslam_started_at.replace(tzinfo=timezone.utc) if capture.orbslam_started_at.tzinfo is None else capture.orbslam_started_at
                 processing_time = (capture.orbslam_completed_at - start_time).total_seconds()
                 capture.orbslam_processing_time = processing_time
-                logger.info(f"✅ ORB-SLAM3 completed for capture {capture_id} in {processing_time:.2f}s")
+                logger.info(f"ORB-SLAM3 completed for capture {capture_id} in {processing_time:.2f}s")
 
-            # 🗺️ Map trajectory to floor plan
+            # Map trajectory to floor plan
             if capture.floor_plan_id and capture.scale_pixels_per_meter:
-                logger.info(f"🗺️ Mapping trajectory to floor plan for capture {capture_id}")
+                logger.info(f"Mapping trajectory to floor plan for capture {capture_id}")
                 try:
                     calibration_data = {
                         'start_point_x': capture.start_point_x,
@@ -1041,21 +1075,21 @@ async def process_orbslam_background(front_lens_video: dict, capture_id: int):
                         
                         capture.orbslam_floor_plan_trajectory = json.dumps(floor_plan_overlay)
                         stats = mapped_trajectory.get('statistics', {})
-                        logger.info(f"✅ Trajectory mapped to floor plan: {stats.get('total_points', 0)} points, {stats.get('total_distance_meters', 0):.2f}m")
+                        logger.info(f"Trajectory mapped to floor plan: {stats.get('total_points', 0)} points, {stats.get('total_distance_meters', 0):.2f}m")
                         
                     else:
-                        logger.warning(f"⚠️ Failed to map trajectory to floor plan for capture {capture_id}")
+                        logger.warning(f"Failed to map trajectory to floor plan for capture {capture_id}")
                         
                 except Exception as mapping_error:
-                    logger.error(f"❌ Trajectory mapping error: {str(mapping_error)}")
+                    logger.error(f"Trajectory mapping error: {str(mapping_error)}")
             else:
-                logger.warning(f"⚠️ Missing calibration data for floor plan mapping (capture {capture_id})")
+                logger.warning(f"Missing calibration data for floor plan mapping (capture {capture_id})")
             
             capture.orbslam_error = None
 
         elif trajectory and trajectory.get('status') == 'skipped':
             # ORB-SLAM3 was skipped (local environment)
-            logger.info(f"⚠️ ORB-SLAM3 skipped for capture {capture_id} - {trajectory.get('reason', 'Unknown')}")
+            logger.info(f"ORB-SLAM3 skipped for capture {capture_id} - {trajectory.get('reason', 'Unknown')}")
             capture.orbslam_status = 'skipped'
             capture.orbslam_error = trajectory.get('reason', 'ORB-SLAM3 not available')
             capture.orbslam_completed_at = datetime.now(timezone.utc)
@@ -1064,25 +1098,23 @@ async def process_orbslam_background(front_lens_video: dict, capture_id: int):
             # ORB-SLAM3 failed to process
             capture.orbslam_status = 'failed'
             capture.orbslam_error = 'No trajectory data generated'
-            # 🔧 FIX: Corrected syntax - statements are on separate lines
             capture.orbslam_completed_at = datetime.now(timezone.utc)
-            logger.error(f"❌ ORB-SLAM3 failed - no trajectory for capture {capture_id}")
+            logger.error(f"ORB-SLAM3 failed - no trajectory for capture {capture_id}")
             
         db.commit()
         
     except Exception as e:
-        logger.error(f"❌ ORB-SLAM3 background processing failed for capture {capture_id}: {str(e)}")
+        logger.error(f"ORB-SLAM3 background processing failed for capture {capture_id}: {str(e)}")
         
         try:
             capture = db.query(Capture).filter(Capture.id == capture_id).first()
             if capture:
                 capture.orbslam_status = 'failed'
                 capture.orbslam_error = str(e)
-                # 🔧 FIX: Corrected syntax - statements are on separate lines
                 capture.orbslam_completed_at = datetime.now(timezone.utc)
                 db.commit()
         except Exception as db_error:
-            logger.error(f"❌ Failed to update capture status after error: {str(db_error)}")
+            logger.error(f"Failed to update capture status after error: {str(db_error)}")
             
     finally:
         db.close()
