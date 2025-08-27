@@ -305,6 +305,19 @@ class ORBSLAMProcessor:
                     
                     # Clean up any partial results from previous attempt
                     await self._cleanup_partial_results(capture_id)
+                    
+                    # Verify sequence directory still exists before retry
+                    if not os.path.exists(sequence_dir):
+                        logger.error(f"Sequence directory missing after cleanup: {sequence_dir}")
+                        logger.error(f"Cannot retry ORB-SLAM3 without sequence directory")
+                        return None
+                    
+                    # Verify timestamps file exists
+                    timestamps_file = f"{sequence_dir}/mav0/cam0/data.csv"
+                    if not os.path.exists(timestamps_file):
+                        logger.error(f"Timestamps file missing after cleanup: {timestamps_file}")
+                        logger.error(f"Cannot retry ORB-SLAM3 without timestamps file")
+                        return None
                 
                 success = await self._run_orbslam_with_progress(sequence_dir, capture_id)
                 
@@ -548,11 +561,20 @@ class ORBSLAMProcessor:
                     if time_since_output > silent_timeout_seconds:
                         logger.warning(f"ORB-SLAM3 silent timeout - no output for {settings.orbslam_silent_timeout_minutes} minutes")
                         logger.warning(f"Process may be stuck or crashed")
+                        logger.warning(f"Total output lines so far: {total_output_lines}")
+                        logger.warning(f"Last frame processed: {last_frame_processed}/{frame_count}")
+                        
+                        # Check if process is still running
+                        if process.poll() is None:
+                            logger.warning(f"Process is still running but producing no output")
+                        else:
+                            logger.warning(f"Process has already terminated with return code: {process.returncode}")
                         
                         try:
                             process.terminate()
                             await asyncio.sleep(5)
                             if process.poll() is None:
+                                logger.warning("Force killing ORB-SLAM3 process")
                                 process.kill()
                         except Exception as kill_error:
                             logger.error(f"Error terminating process: {str(kill_error)}")
@@ -1017,19 +1039,15 @@ class ORBSLAMProcessor:
                     except Exception as e:
                         logger.warning(f"Could not clean trajectory file {traj_file}: {str(e)}")
             
-            # Clean up any temporary processing directories
-            temp_dirs = [
-                f"{self.orbslam_path}/capture_{capture_id}_video",
-                f"{self.orbslam_path}/capture_{capture_id}_sequence"
-            ]
-            
-            for temp_dir in temp_dirs:
-                if os.path.exists(temp_dir):
-                    try:
-                        shutil.rmtree(temp_dir)
-                        logger.info(f"Cleaned temporary directory: {temp_dir}")
-                    except Exception as e:
-                        logger.warning(f"Could not clean temp directory {temp_dir}: {str(e)}")
+            # DO NOT clean up sequence directory on retries - it's needed for the retry!
+            # Only clean up video directory if it exists
+            video_dir = f"{self.orbslam_path}/capture_{capture_id}_video"
+            if os.path.exists(video_dir):
+                try:
+                    shutil.rmtree(video_dir)
+                    logger.info(f"Cleaned video directory: {video_dir}")
+                except Exception as e:
+                    logger.warning(f"Could not clean video directory {video_dir}: {str(e)}")
                         
         except Exception as e:
             logger.warning(f"Partial cleanup warning: {str(e)}")
