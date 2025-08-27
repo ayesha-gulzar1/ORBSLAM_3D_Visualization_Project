@@ -6,15 +6,14 @@ import asyncio
 from api.stitching import get_auto_stitching_function
 from database import get_db
 from tables import Capture, FloorPlan, ProjectFile, Project, StitchedVideo
-from utils.s3_helpers import enhanced_s3_manager as s3_manager  # 🚀 Use enhanced manager
+from utils.s3_helpers import enhanced_s3_manager as s3_manager  
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
 from utils.insta360_processor import insta360_processor
 from settings import settings
 from datetime import datetime
 from models.projects import (
-    CaptureCreate, CaptureResponse,FileResponse, FileUploadResponse,
-    StitchingStatusResponse, StitchedVideoResponse, StitchingConfiguration
+CaptureResponse,FileResponse, FileUploadResponse  
 )
 import time
 import math
@@ -23,11 +22,9 @@ from models.floorplans import (
     CaptureInitializeResponse, CaptureStatusResponse
 )
 from utils.video_helpers import VideoHelper
-from utils.orbslam_processor import ORBSLAMProcessor
 import json
 from database import get_db
-from utils.orbslam_processor import orbslam_processor
-from utils.trajectory_mapper import TrajectoryMapper
+from api.slam import process_orbslam_background
 
 
 router = APIRouter(prefix="/captures", tags=["captures"])
