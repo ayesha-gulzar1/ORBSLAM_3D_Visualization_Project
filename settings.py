@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     orbslam_executable: Optional[str] = None
     orbslam_convert_script: Optional[str] = None
     orbslam_available: bool = False
+    
+    # ORB-SLAM3 timeout configuration
+    orbslam_progress_timeout_minutes: int = 180  # 3 hours for progress timeout
+    orbslam_overall_timeout_minutes: int = 360   # 6 hours for overall timeout
+    orbslam_silent_timeout_minutes: int = 10     # Default 10 minutes for silent timeout
+    orbslam_max_retries: int = 2                # Default 2 retries
+    orbslam_frames_per_minute_estimate: int = 30  # Conservative frame processing estimate
     # ===================================================================
 
     def __init__(self, **kwargs):

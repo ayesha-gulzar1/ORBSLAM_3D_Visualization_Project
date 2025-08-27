@@ -281,19 +281,43 @@ class ORBSLAMProcessor:
                 return None
             logger.info(f"STEP 2 SUCCESS: Sequence ready at {sequence_dir}")
             
-            # Step 3: Run ORB-SLAM3 with progress monitoring
-            logger.info(f"STEP 3: Running ORB-SLAM3 with progress tracking...")
+            # Step 3: Run ORB-SLAM3 with progress monitoring and retry logic
+            logger.info(f"STEP 3: Running ORB-SLAM3 with progress tracking and retry logic...")
             await slam_progress_monitor.update_capture_progress(capture_id, {
                 'progress': 15,
                 'stage': 'tracking',
                 'message': 'Starting ORB-SLAM3 processing'
             })
             
-            success = await self._run_orbslam_with_progress(sequence_dir, capture_id)
-            if not success:
-                logger.error(f"STEP 3 FAILED: ORB-SLAM3 processing failed")
-                return None
-            logger.info(f"STEP 3 SUCCESS: ORB-SLAM3 completed")
+            # Retry logic for ORB-SLAM3 processing
+            max_retries = settings.orbslam_max_retries
+            retry_count = 0
+            success = False
+            
+            while retry_count <= max_retries and not success:
+                if retry_count > 0:
+                    logger.warning(f"ORB-SLAM3 retry attempt {retry_count}/{max_retries}")
+                    await slam_progress_monitor.update_capture_progress(capture_id, {
+                        'progress': 15,
+                        'stage': 'tracking',
+                        'message': f'Retrying ORB-SLAM3 processing (attempt {retry_count + 1})'
+                    })
+                    
+                    # Clean up any partial results from previous attempt
+                    await self._cleanup_partial_results(capture_id)
+                
+                success = await self._run_orbslam_with_progress(sequence_dir, capture_id)
+                
+                if not success:
+                    retry_count += 1
+                    if retry_count <= max_retries:
+                        logger.warning(f"ORB-SLAM3 attempt {retry_count} failed, will retry...")
+                        await asyncio.sleep(30)  # Wait 30 seconds before retry
+                    else:
+                        logger.error(f"STEP 3 FAILED: ORB-SLAM3 processing failed after {max_retries + 1} attempts")
+                        return None
+            
+            logger.info(f"STEP 3 SUCCESS: ORB-SLAM3 completed after {retry_count + 1} attempts")
             
             # Step 4: Extract trajectory data
             logger.info(f"STEP 4: Extracting trajectory data...")
@@ -353,7 +377,7 @@ class ORBSLAMProcessor:
             return None
     
     async def _run_orbslam_with_progress(self, sequence_dir: str, capture_id: int) -> bool:
-        """Run ORB-SLAM3 with real-time progress monitoring."""
+        """Run ORB-SLAM3 with real-time progress monitoring and improved timeout handling."""
         try:
             euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
             timestamps_file = f"{euroc_cam_dir}/data.csv"
@@ -374,6 +398,21 @@ class ORBSLAMProcessor:
             # Set total frames in progress monitor
             slam_progress_monitor.total_frames = frame_count
             
+            # Calculate adaptive timeouts based on frame count and settings
+            base_timeout_minutes = settings.orbslam_progress_timeout_minutes
+            frames_per_minute = settings.orbslam_frames_per_minute_estimate
+            estimated_minutes = max(base_timeout_minutes, frame_count / frames_per_minute)
+            
+            # Configurable timeouts with adaptive adjustment
+            progress_timeout_minutes = int(estimated_minutes * 0.5)  # 50% of estimated time
+            overall_timeout_minutes = int(estimated_minutes * 2)     # 200% of estimated time
+            
+            # Ensure minimum timeouts from settings
+            progress_timeout_minutes = max(progress_timeout_minutes, settings.orbslam_progress_timeout_minutes)
+            overall_timeout_minutes = max(overall_timeout_minutes, settings.orbslam_overall_timeout_minutes)
+            
+            logger.info(f"Adaptive timeouts - Progress: {progress_timeout_minutes}min, Overall: {overall_timeout_minutes}min")
+            
             # Build command
             cmd = [
                 self.mono_executable,
@@ -388,7 +427,7 @@ class ORBSLAMProcessor:
             env['DISPLAY'] = ''
             env['PANGOLIN_WINDOW_URI'] = 'headless://'
             
-            logger.info(f"Starting ORB-SLAM3 with progress monitoring...")
+            logger.info(f"Starting ORB-SLAM3 with improved progress monitoring...")
             logger.info(f"Command: {' '.join(cmd)}")
             logger.info(f"Total frames to process: {frame_count}")
             
@@ -404,9 +443,16 @@ class ORBSLAMProcessor:
                 universal_newlines=True
             )
             
-            # Monitor progress in real-time
+            # Monitor progress in real-time with improved timeout handling
             last_progress_update = time.time()
-            timeout_seconds = 72000  # 20 hours timeout
+            last_output_time = time.time()
+            progress_timeout_seconds = progress_timeout_minutes * 60
+            overall_timeout_seconds = overall_timeout_minutes * 60
+            
+            # Progress tracking variables
+            total_output_lines = 0
+            last_frame_processed = 0
+            consecutive_no_progress_count = 0
             
             while True:
                 # Check if process has finished
@@ -423,28 +469,95 @@ class ORBSLAMProcessor:
                         line = process.stdout.readline()
                         if line:
                             line = line.strip()
-                            logger.info(f"ORB-SLAM3: {line}")
+                            total_output_lines += 1
+                            last_output_time = time.time()
+                            
+                            # Log output with reduced frequency to avoid log spam
+                            if total_output_lines % 100 == 0 or 'error' in line.lower() or 'warning' in line.lower():
+                                logger.info(f"ORB-SLAM3: {line}")
                             
                             # Extract progress information
                             progress_info = slam_progress_monitor.extract_progress_from_output(line)
                             if progress_info:
                                 await slam_progress_monitor.update_capture_progress(capture_id, progress_info)
                                 last_progress_update = time.time()
+                                consecutive_no_progress_count = 0
+                                
+                                # Track frame progress
+                                if 'frames_processed' in progress_info:
+                                    current_frame = progress_info['frames_processed']
+                                    if current_frame > last_frame_processed:
+                                        last_frame_processed = current_frame
+                                        logger.info(f"Progress: {current_frame}/{frame_count} frames processed")
+                            else:
+                                consecutive_no_progress_count += 1
                             
                         else:
                             # No more output, process might be done
                             break
                     
-                    # Check for timeout
-                    if time.time() - last_progress_update > 1800:  # 30 minutes without progress
-                        logger.warning(f"ORB-SLAM3 progress timeout - no updates for 30 minutes")
-                        process.kill()
+                    # Enhanced timeout checks with better logging
+                    current_time = time.time()
+                    time_since_progress = current_time - last_progress_update
+                    time_since_output = current_time - last_output_time
+                    
+                    # Log periodic status updates
+                    if int(current_time) % 300 == 0:  # Every 5 minutes
+                        logger.info(f"ORB-SLAM3 Status - Time since progress: {time_since_progress/60:.1f}min, "
+                                  f"Time since output: {time_since_output/60:.1f}min, "
+                                  f"Consecutive no-progress: {consecutive_no_progress_count}")
+                    
+                    # Check for progress timeout (no meaningful progress)
+                    if time_since_progress > progress_timeout_seconds:
+                        logger.warning(f"ORB-SLAM3 progress timeout - no updates for {progress_timeout_minutes} minutes")
+                        logger.warning(f"Last progress update: {time_since_progress/60:.1f} minutes ago")
+                        logger.warning(f"Total output lines: {total_output_lines}")
+                        logger.warning(f"Last frame processed: {last_frame_processed}/{frame_count}")
+                        
+                        # Try graceful termination first
+                        try:
+                            process.terminate()
+                            await asyncio.sleep(10)  # Wait for graceful shutdown
+                            if process.poll() is None:
+                                logger.warning("Force killing ORB-SLAM3 process")
+                                process.kill()
+                        except Exception as kill_error:
+                            logger.error(f"Error terminating process: {str(kill_error)}")
+                            process.kill()
+                        
                         return False
                         
-                    # Overall timeout check
-                    if time.time() - last_progress_update > timeout_seconds:
-                        logger.error(f"ORB-SLAM3 overall timeout after {timeout_seconds} seconds")
-                        process.kill()
+                    # Check for overall timeout (process running too long)
+                    if time_since_progress > overall_timeout_seconds:
+                        logger.error(f"ORB-SLAM3 overall timeout after {overall_timeout_minutes} minutes")
+                        logger.error(f"Process has been running too long without completion")
+                        
+                        try:
+                            process.terminate()
+                            await asyncio.sleep(10)
+                            if process.poll() is None:
+                                process.kill()
+                        except Exception as kill_error:
+                            logger.error(f"Error terminating process: {str(kill_error)}")
+                            process.kill()
+                        
+                        return False
+                    
+                    # Check for complete output silence (no output at all)
+                    silent_timeout_seconds = settings.orbslam_silent_timeout_minutes * 60
+                    if time_since_output > silent_timeout_seconds:
+                        logger.warning(f"ORB-SLAM3 silent timeout - no output for {settings.orbslam_silent_timeout_minutes} minutes")
+                        logger.warning(f"Process may be stuck or crashed")
+                        
+                        try:
+                            process.terminate()
+                            await asyncio.sleep(5)
+                            if process.poll() is None:
+                                process.kill()
+                        except Exception as kill_error:
+                            logger.error(f"Error terminating process: {str(kill_error)}")
+                            process.kill()
+                        
                         return False
                     
                     # Small delay to prevent busy waiting
@@ -457,6 +570,7 @@ class ORBSLAMProcessor:
             # Get final return code
             return_code = process.poll()
             logger.info(f"ORB-SLAM3 process finished with return code: {return_code}")
+            logger.info(f"Total output lines processed: {total_output_lines}")
             
             # Check for trajectory files in ORB-SLAM3 base directory
             trajectory_files = [
@@ -476,6 +590,8 @@ class ORBSLAMProcessor:
                 return True
             else:
                 logger.error(f"No trajectory files generated")
+                logger.error(f"Process return code: {return_code}")
+                logger.error(f"Total output lines: {total_output_lines}")
                 return False
                 
         except Exception as e:
@@ -884,6 +1000,40 @@ class ORBSLAMProcessor:
             logger.error(f"Trajectory extraction failed: {str(e)}")
             return None
     
+    async def _cleanup_partial_results(self, capture_id: int):
+        """Clean up partial ORB-SLAM3 results from failed attempts."""
+        try:
+            # Clean up trajectory files that might be incomplete
+            trajectory_files = [
+                f"{self.orbslam_path}/KeyFrameTrajectory.txt",
+                f"{self.orbslam_path}/CameraTrajectory.txt"
+            ]
+            
+            for traj_file in trajectory_files:
+                if os.path.exists(traj_file):
+                    try:
+                        os.remove(traj_file)
+                        logger.info(f"Cleaned partial trajectory file: {traj_file}")
+                    except Exception as e:
+                        logger.warning(f"Could not clean trajectory file {traj_file}: {str(e)}")
+            
+            # Clean up any temporary processing directories
+            temp_dirs = [
+                f"{self.orbslam_path}/capture_{capture_id}_video",
+                f"{self.orbslam_path}/capture_{capture_id}_sequence"
+            ]
+            
+            for temp_dir in temp_dirs:
+                if os.path.exists(temp_dir):
+                    try:
+                        shutil.rmtree(temp_dir)
+                        logger.info(f"Cleaned temporary directory: {temp_dir}")
+                    except Exception as e:
+                        logger.warning(f"Could not clean temp directory {temp_dir}: {str(e)}")
+                        
+        except Exception as e:
+            logger.warning(f"Partial cleanup warning: {str(e)}")
+
     async def _cleanup_files(self, video_path: str, sequence_dir: str, capture_id: int):
         """Clean up temporary files."""
         try:
