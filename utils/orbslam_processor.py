@@ -439,6 +439,41 @@ class ORBSLAMProcessor:
             env = os.environ.copy()
             env['DISPLAY'] = ''
             env['PANGOLIN_WINDOW_URI'] = 'headless://'
+            # Debug the exact command and environment
+            logger.info(f"DEBUG - Full command: {' '.join(cmd)}")
+            logger.info(f"DEBUG - Working directory: {self.orbslam_path}")
+            logger.info(f"DEBUG - Sequence dir exists: {os.path.exists(sequence_dir)}")
+            logger.info(f"DEBUG - Timestamps file exists: {os.path.exists(timestamps_file)}")
+            logger.info(f"DEBUG - Data dir contents: {os.listdir(data_dir)[:5]}")
+            logger.info(f"DEBUG - Vocabulary file exists: {os.path.exists(self.vocabulary_path)}")
+            logger.info(f"DEBUG - Config file exists: {os.path.exists(self.config_path)}")
+            logger.info(f"DEBUG - Executable exists: {os.path.exists(self.mono_executable)}")
+
+            # Test file readability
+            try:
+                with open(timestamps_file, 'r') as f:
+                    first_lines = f.readlines()[:3]
+                logger.info(f"DEBUG - First timestamp lines: {first_lines}")
+            except Exception as e:
+                logger.error(f"DEBUG - Cannot read timestamps file: {e}")
+
+            # Test a few frame files
+            try:
+                frame_files = sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])[:3]
+                for frame_file in frame_files:
+                    frame_path = os.path.join(data_dir, frame_file)
+                    frame_size = os.path.getsize(frame_path)
+                    logger.info(f"DEBUG - Frame {frame_file}: {frame_size} bytes")
+            except Exception as e:
+                logger.error(f"DEBUG - Cannot check frame files: {e}")
+
+            # Test ORB-SLAM3 files
+            try:
+                with open(self.config_path, 'r') as f:
+                    config_lines = f.readlines()[:5]
+                logger.info(f"DEBUG - Config file first lines: {config_lines}")
+            except Exception as e:
+                logger.error(f"DEBUG - Cannot read config file: {e}")
             
             logger.info(f"Starting ORB-SLAM3 with improved progress monitoring...")
             logger.info(f"Command: {' '.join(cmd)}")
@@ -703,20 +738,19 @@ class ORBSLAMProcessor:
             else:
                 fps = 30.0  # Default fallback
             
-            # Create timestamps file in cam0 directory (NOT in data directory)
-            timestamps_file = f"{euroc_dir}/data.csv"
+            # FIXED: Create timestamps file in cam0 directory
+            timestamps_file = f"{euroc_dir}/times.txt"  # Change from data.csv
             with open(timestamps_file, 'w') as f:
-                # Remove header line - ORB-SLAM3 expects only data lines
                 timestamp = 0
-                increment = int(1000000000 / fps)  # nanoseconds between frames
+                increment = int(1000000000 / fps)  # nanoseconds
                 
-                # Get list of generated frames
                 frame_files = sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])
                 
-                for frame_file in frame_files:
-                    f.write(f"{timestamp},{frame_file}\n")
+                for i, frame_file in enumerate(frame_files):
+                    # EuRoC format expects just timestamps, one per line
+                    f.write(f"{timestamp / 1000000000:.9f}\n")  # Convert to seconds with nanosecond precision
                     timestamp += increment
-            
+                        
             logger.info(f"EuRoC conversion complete: {len(frame_files)} frames at {fps:.2f}fps")
             logger.info(f"Sequence directory: {euroc_dir}")
             logger.info(f"Timestamps file: {timestamps_file}")
@@ -726,7 +760,7 @@ class ORBSLAMProcessor:
         except Exception as e:
             logger.error(f"EuRoC conversion failed: {str(e)}")
             return None
-
+        
     async def _run_orbslam(self, sequence_dir: str, capture_id: int) -> bool:
         """Run ORB-SLAM3 with EuRoC format in headless mode."""
         try:
