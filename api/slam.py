@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import List
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from database import get_db
 from tables import Capture, FloorPlan, ProjectFile
 from utils.auth_helpers import get_current_user
@@ -37,7 +37,7 @@ async def get_orbslam_status(
     # Calculate processing time
     processing_time = None
     if capture.orbslam_started_at:
-        end_time = capture.orbslam_completed_at or datetime.now()
+        end_time = capture.orbslam_completed_at or datetime.now(timezone.utc)
         processing_time = (end_time - capture.orbslam_started_at).total_seconds()
     
     # Determine if processing is currently active
@@ -87,7 +87,7 @@ async def get_orbslam_progress(
     # Calculate estimated time remaining
     estimated_time_remaining = None
     if capture.orbslam_started_at and current_progress > 0 and current_progress < 100:
-        elapsed_time = (datetime.now() - capture.orbslam_started_at).total_seconds()
+        elapsed_time = (datetime.now(timezone.utc) - capture.orbslam_started_at).total_seconds()
         estimated_total_time = (elapsed_time / current_progress) * 100
         estimated_time_remaining = max(0, estimated_total_time - elapsed_time)
     
@@ -100,7 +100,7 @@ async def get_orbslam_progress(
         "keyframes_detected": capture.orbslam_keyframes or 0,
         "estimated_time_remaining_seconds": round(estimated_time_remaining) if estimated_time_remaining else None,
         "is_processing": capture.orbslam_status == 'processing',
-        "last_updated": datetime.now().isoformat(),
+        "last_updated": datetime.now(timezone.utc).isoformat(),
         "stage_breakdown": {
             "initialization": {"range": "0-10%", "description": "Setting up SLAM system"},
             "tracking": {"range": "10-70%", "description": "Processing video frames"},
@@ -129,7 +129,7 @@ async def orbslam_monitor_all(
     for capture in captures:
         processing_time = None
         if capture.orbslam_started_at:
-            end_time = capture.orbslam_completed_at or datetime.now()
+            end_time = capture.orbslam_completed_at or datetime.now(timezone.utc)
             processing_time = (end_time - capture.orbslam_started_at).total_seconds()
         
         is_active = capture.orbslam_status == 'processing'
@@ -163,7 +163,7 @@ async def orbslam_monitor_all(
             "failed_processes": len([r for r in results if r["status"] == "failed"]),
             "skipped_processes": len([r for r in results if r["status"] == "skipped"])
         },
-        "last_updated": datetime.now().isoformat()
+        "last_updated": datetime.now(timezone.utc).isoformat()
     }
 
 def _get_stage_description(stage: str) -> str:

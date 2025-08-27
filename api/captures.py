@@ -11,7 +11,7 @@ from utils.auth_helpers import get_current_user
 from utils.logger import logger
 from utils.insta360_processor import insta360_processor
 from settings import settings
-from datetime import datetime
+from datetime import datetime, timezone
 from models.projects import (
 CaptureResponse,FileResponse, FileUploadResponse  
 )
@@ -70,7 +70,7 @@ def initialize_capture(
             project_id=project_id,
             name=name,
             description=description,
-            capture_date=datetime.now(),
+            capture_date=datetime.now(timezone.utc),
             status='pending',
             # 🔧 NEW: Ensure stitching fields have proper defaults
             stitching_status='pending',
@@ -305,7 +305,7 @@ async def delete_capture(
             "capture_name": capture_name,
             "previous_status": capture_status,
             "files_deleted": files_deleted,
-            "deleted_at": datetime.now().isoformat()
+            "deleted_at": datetime.now(timezone.utc).isoformat()
         }
         
         # Add warnings if there were S3 deletion errors
@@ -461,7 +461,7 @@ async def upload_file_to_calibrated_capture_enhanced(
                     
                     # Update capture status to show ORB-SLAM processing started
                     capture.orbslam_status = 'processing'
-                    capture.orbslam_started_at = datetime.now()
+                    capture.orbslam_started_at = datetime.now(timezone.utc)
                     capture.front_lens_video_s3_key = front_lens_video['s3_key']
                     db.commit()
                     
@@ -507,7 +507,7 @@ async def upload_file_to_calibrated_capture_enhanced(
             try:
                 # Update stitching status
                 capture.stitching_status = 'processing'
-                capture.stitching_started_at = datetime.now()
+                capture.stitching_started_at = datetime.now(timezone.utc)
                 capture.stitching_progress = 0
                 capture.stitching_error = None
                 db.commit()

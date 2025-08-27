@@ -9,7 +9,7 @@ from tables import Capture, ProjectFile, StitchedVideo
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
 from utils.insta360_processor import insta360_processor
-from datetime import datetime
+from datetime import datetime, timezone
 from models.projects import (
     StitchingStatusResponse, StitchedVideoResponse, StitchingConfiguration
 )
@@ -159,7 +159,7 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
                     capture = db.query(Capture).filter(Capture.id == capture_id).first()
                     if capture:
                         capture.stitching_status = 'complete'
-                        capture.stitching_completed_at = datetime.now()
+                        capture.stitching_completed_at = datetime.now(timezone.utc)
                         capture.stitching_progress = 100
                         db.commit()
                 finally:

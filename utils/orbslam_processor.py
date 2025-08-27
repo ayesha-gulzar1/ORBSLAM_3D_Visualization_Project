@@ -10,7 +10,7 @@ import shutil
 import boto3
 from botocore.exceptions import ClientError
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from utils.logger import logger
 from settings import settings
@@ -236,7 +236,7 @@ class ORBSLAMProcessor:
                 "video_info": {
                     "file_name": front_lens_video.get('file_name', 'unknown'),
                     "s3_url": front_lens_video.get('s3_url', ''),
-                    "processed_at": datetime.now().isoformat()
+                    "processed_at": datetime.now(timezone.utc).isoformat()
                 }
             }
         
@@ -685,7 +685,7 @@ class ORBSLAMProcessor:
         try:
             # Define S3 paths
             s3_prefix = f"{settings.s3_prefix}{project_id}/captures/{capture_id}/trajectories/"
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             
             # 🔻 CHANGED: Removed 'camera_trajectory' to only upload the keyframe file
             trajectory_files = {
@@ -715,7 +715,7 @@ class ORBSLAMProcessor:
                             's3_key': s3_key,
                             's3_url': public_url,
                             'file_size': os.path.getsize(local_path),
-                            'upload_timestamp': datetime.now().isoformat()
+                            'upload_timestamp': datetime.now(timezone.utc).isoformat()
                         }
                         
                         logger.info(f"Uploaded {file_type} to S3: {public_url}")
@@ -751,7 +751,7 @@ class ORBSLAMProcessor:
                             's3_key': json_s3_key,
                             's3_url': json_public_url,
                             'file_size': os.path.getsize(temp_json_path),
-                            'upload_timestamp': datetime.now().isoformat()
+                            'upload_timestamp': datetime.now(timezone.utc).isoformat()
                         }
                         
                         # Clean up temp file
@@ -782,7 +782,7 @@ class ORBSLAMProcessor:
             enhanced_trajectory = {
                 "metadata": {
                     "capture_id": capture_id,
-                    "processing_timestamp": datetime.now().isoformat(),
+                    "processing_timestamp": datetime.now(timezone.utc).isoformat(),
                     "orbslam_version": "ORB-SLAM3",
                     "coordinate_system": "camera_frame",
                     "units": {
@@ -842,7 +842,7 @@ class ORBSLAMProcessor:
                 "keyframe_trajectory": [],
                 "processing_info": {
                     "capture_id": capture_id,
-                    "processed_at": datetime.now().isoformat(),
+                    "processed_at": datetime.now(timezone.utc).isoformat(),
                     "environment": settings.environment
                 }
             }
