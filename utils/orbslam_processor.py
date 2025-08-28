@@ -225,7 +225,7 @@ class ORBSLAMProcessor:
                     
                     for alt_config in possible_configs:
                         if os.path.exists(alt_config):
-                            logger.info(f"📁 Alternative config found: {alt_config}")
+                            logger.info(f"🔍 Alternative config found: {alt_config}")
                             # Update the config path to use existing file
                             self.config_path = alt_config
                             settings.orbslam_config = alt_config
@@ -400,7 +400,7 @@ class ORBSLAMProcessor:
             return None
     
     async def _create_euroc_dataset(self, video_path: str, capture_id: int) -> Optional[str]:
-        """Create proper EuRoC format dataset from video for mono_euroc executable."""
+        """FIXED: Create proper EuRoC format dataset from video for mono_euroc executable."""
         try:
             # Create base dataset directory
             dataset_dir = f"{self.orbslam_path}/capture_{capture_id}_euroc"
@@ -438,12 +438,12 @@ class ORBSLAMProcessor:
             
             logger.info(f"Video FPS detected: {fps:.2f}")
             
-            # Extract frames at original resolution (important for SLAM)
-            # Use better quality settings for SLAM
+            # FIXED: Better frame extraction settings for ORB-SLAM3
+            # Use consistent 1024x1024 resolution that matches config file
             frames_cmd = [
                 "ffmpeg", "-y", "-i", video_path,
-                "-vf", "scale=iw:ih",  # Keep original resolution
-                "-q:v", "1",           # Highest quality (lower number = higher quality)
+                "-vf", "scale=1024:1024,format=gray",  # FIXED: Consistent resolution matching config
+                "-q:v", "2",           # High quality
                 "-pix_fmt", "gray",    # Convert to grayscale for mono SLAM
                 f"{data_dir}/%010d.png"
             ]
@@ -464,16 +464,21 @@ class ORBSLAMProcessor:
             
             logger.info(f"Successfully extracted {len(frame_files)} frames")
             
-            # Create timestamps file in correct EuRoC format
+            # FIXED: Create proper EuRoC timestamps (nanoseconds since epoch)
             timestamps_file = f"{cam0_dir}/times.txt"
+            
+            # CRITICAL FIX: Start with a realistic timestamp (current time in nanoseconds)
+            start_timestamp_ns = int(time.time() * 1e9)  # Current time in nanoseconds
+            
             with open(timestamps_file, 'w') as f:
-                # EuRoC timestamp format: one timestamp per frame in nanoseconds
                 for i, frame_file in enumerate(frame_files):
-                    # Calculate timestamp in nanoseconds
-                    timestamp_ns = int(i * (1000000000 / fps))  # nanoseconds
+                    # FIXED: Calculate proper timestamp in nanoseconds with consistent intervals
+                    timestamp_ns = start_timestamp_ns + int(i * (1e9 / fps))  # nanoseconds
                     f.write(f"{timestamp_ns}\n")
             
             logger.info(f"Created timestamps file: {timestamps_file}")
+            logger.info(f"First timestamp: {start_timestamp_ns}")
+            logger.info(f"Last timestamp: {start_timestamp_ns + int((len(frame_files)-1) * (1e9 / fps))}")
             logger.info(f"EuRoC dataset ready with {len(frame_files)} frames at {fps:.2f}fps")
             
             # Verify the structure
@@ -601,6 +606,14 @@ class ORBSLAMProcessor:
                 with open(timestamps_file, 'r') as f:
                     first_lines = f.readlines()[:3]
                 logger.info(f"DEBUG - First timestamp lines: {first_lines}")
+                
+                # ADDITIONAL DEBUG: Verify timestamp values are reasonable
+                first_timestamp = int(first_lines[0].strip())
+                if first_timestamp < 1e15:  # Should be > 1e15 for nanoseconds since epoch
+                    logger.warning(f"DEBUG - Timestamp seems too small: {first_timestamp}")
+                else:
+                    logger.info(f"DEBUG - Timestamp looks correct: {first_timestamp}")
+                    
             except Exception as e:
                 logger.error(f"DEBUG - Cannot read timestamps file: {e}")
                 return False
@@ -640,6 +653,9 @@ class ORBSLAMProcessor:
             total_output_lines = 0
             last_frame_processed = 0
             
+            # Collect all output for debugging
+            all_output = []
+            
             while True:
                 # Check if process has finished
                 if process.poll() is not None:
@@ -656,12 +672,10 @@ class ORBSLAMProcessor:
                             line = line.strip()
                             total_output_lines += 1
                             last_output_time = time.time()
+                            all_output.append(line)
                             
-                            # Log important output
-                            if any(keyword in line.lower() for keyword in ['error', 'warning', 'keyframe', 'tracking', 'lost']):
-                                logger.info(f"ORB-SLAM3: {line}")
-                            elif total_output_lines % 100 == 0:  # Log every 100th line
-                                logger.info(f"ORB-SLAM3 [{total_output_lines}]: {line}")
+                            # Log all output for debugging
+                            logger.info(f"ORB-SLAM3 [{total_output_lines}]: {line}")
                             
                             # Extract progress information
                             progress_info = slam_progress_monitor.extract_progress_from_output(line)
@@ -691,6 +705,7 @@ class ORBSLAMProcessor:
                     # Check for progress timeout
                     if time_since_progress > progress_timeout_seconds:
                         logger.error(f"ORB-SLAM3 progress timeout after {progress_timeout_minutes} minutes")
+                        logger.error(f"Last 10 output lines: {all_output[-10:]}")
                         try:
                             process.terminate()
                             await asyncio.sleep(10)
@@ -703,6 +718,7 @@ class ORBSLAMProcessor:
                     # Check for overall timeout
                     if time_since_progress > overall_timeout_seconds:
                         logger.error(f"ORB-SLAM3 overall timeout after {overall_timeout_minutes} minutes")
+                        logger.error(f"Last 10 output lines: {all_output[-10:]}")
                         try:
                             process.terminate()
                             await asyncio.sleep(10)
@@ -716,6 +732,7 @@ class ORBSLAMProcessor:
                     silent_timeout_seconds = settings.orbslam_silent_timeout_minutes * 60
                     if time_since_output > silent_timeout_seconds:
                         logger.error(f"ORB-SLAM3 silent timeout after {settings.orbslam_silent_timeout_minutes} minutes")
+                        logger.error(f"Last 10 output lines: {all_output[-10:]}")
                         try:
                             process.terminate()
                             await asyncio.sleep(5)
@@ -735,6 +752,12 @@ class ORBSLAMProcessor:
             return_code = process.poll()
             logger.info(f"ORB-SLAM3 mono_euroc finished with return code: {return_code}")
             logger.info(f"Total output lines processed: {total_output_lines}")
+            
+            # Log all output for debugging if failed
+            if return_code != 0:
+                logger.error(f"ORB-SLAM3 FAILED - Full output:")
+                for i, line in enumerate(all_output[-50:]):  # Last 50 lines
+                    logger.error(f"  [{i+1}]: {line}")
             
             # Check for trajectory files in ORB-SLAM3 base directory
             trajectory_files = [
