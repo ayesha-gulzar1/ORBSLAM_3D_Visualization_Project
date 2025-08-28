@@ -163,7 +163,7 @@ slam_progress_monitor = SLAMProgressMonitor()
 
 
 class ORBSLAMProcessor:
-    """Enhanced ORB-SLAM3 processor with progress tracking."""
+    """Enhanced ORB-SLAM3 processor with corrected paths and video processing."""
     
     def __init__(self):
         # Use settings to determine ORB-SLAM3 availability
@@ -199,7 +199,7 @@ class ORBSLAMProcessor:
             self.s3_client = None
         
     def _validate_paths(self):
-        """Validate that all required paths exist (only when ORB-SLAM3 should be available)."""
+        """Validate that all required paths exist and suggest alternatives."""
         paths_to_check = {
             "ORB-SLAM3 base": self.orbslam_path,
             "Vocabulary": self.vocabulary_path,
@@ -213,13 +213,37 @@ class ORBSLAMProcessor:
                 logger.info(f"✅ {name} found: {path}")
             else:
                 logger.error(f"❌ {name} NOT found: {path}")
-                all_valid = False
+                
+                # Suggest alternatives for missing config file
+                if name == "Config" and self.orbslam_path:
+                    possible_configs = [
+                        f"{self.orbslam_path}/Examples/Monocular/EuRoC.yaml",
+                        f"{self.orbslam_path}/Examples/Monocular/TUM1.yaml",
+                        f"{self.orbslam_path}/Examples/Monocular/TUM2.yaml",
+                        f"{self.orbslam_path}/Examples/Monocular/TUM3.yaml"
+                    ]
+                    
+                    for alt_config in possible_configs:
+                        if os.path.exists(alt_config):
+                            logger.info(f"📁 Alternative config found: {alt_config}")
+                            # Update the config path to use existing file
+                            self.config_path = alt_config
+                            settings.orbslam_config = alt_config
+                            logger.info(f"🔄 Updated config path to: {alt_config}")
+                            break
+                    else:
+                        logger.error("❌ No alternative config files found")
+                        all_valid = False
+                else:
+                    all_valid = False
         
         if not all_valid:
             logger.error(f"ORB-SLAM3 setup incomplete on {settings.environment}")
-        
+        else:
+            logger.info("✅ All ORB-SLAM3 paths validated successfully")
+    
     async def process_video(self, front_lens_video: Dict, capture_id: int) -> Optional[Dict]:
-        """Process front lens video with ORB-SLAM3 including progress tracking."""
+        """Process front lens video with ORB-SLAM3 mono_euroc executable."""
         
         # Check if ORB-SLAM3 is available before processing
         if not settings.orbslam_available:
@@ -227,7 +251,6 @@ class ORBSLAMProcessor:
             logger.info(f"Skipping ORB-SLAM3 processing for capture {capture_id}")
             logger.info(f"Video: {front_lens_video.get('file_name', 'unknown')} - uploaded successfully but not processed")
             
-            # Return a mock response indicating ORB-SLAM3 was skipped
             return {
                 "status": "skipped",
                 "reason": f"ORB-SLAM3 not available on {settings.environment}",
@@ -241,7 +264,7 @@ class ORBSLAMProcessor:
             }
         
         # ORB-SLAM3 is available, proceed with processing
-        logger.info(f"Starting ORB-SLAM3 processing for capture {capture_id}")
+        logger.info(f"Starting ORB-SLAM3 mono_euroc processing for capture {capture_id}")
         logger.info(f"Video: {front_lens_video.get('file_name', 'unknown')}")
         logger.info(f"Environment: {settings.environment}")
         
@@ -267,26 +290,26 @@ class ORBSLAMProcessor:
                 return None
             logger.info(f"STEP 1 SUCCESS: Video saved to {video_path}")
             
-            # Step 2: Create sequence directory
-            logger.info(f"STEP 2: Creating sequence directory...")
-            await slam_progress_monitor.update_capture_progress(capture_id, {
-                'progress': 10,
-                'stage': 'initialization',
-                'message': 'Creating sequence directory and extracting frames'
-            })
-            
-            sequence_dir = await self._create_sequence_directory(video_path, capture_id)
-            if not sequence_dir:
-                logger.error(f"STEP 2 FAILED: Could not create sequence")
-                return None
-            logger.info(f"STEP 2 SUCCESS: Sequence ready at {sequence_dir}")
-            
-            # Step 3: Run ORB-SLAM3 with progress monitoring and retry logic
-            logger.info(f"STEP 3: Running ORB-SLAM3 with progress tracking and retry logic...")
+            # Step 2: Extract frames and create EuRoC format dataset
+            logger.info(f"STEP 2: Converting video to EuRoC format for mono_euroc...")
             await slam_progress_monitor.update_capture_progress(capture_id, {
                 'progress': 15,
+                'stage': 'initialization',
+                'message': 'Converting video to EuRoC format'
+            })
+            
+            euroc_dataset_path = await self._create_euroc_dataset(video_path, capture_id)
+            if not euroc_dataset_path:
+                logger.error(f"STEP 2 FAILED: Could not create EuRoC dataset")
+                return None
+            logger.info(f"STEP 2 SUCCESS: EuRoC dataset ready at {euroc_dataset_path}")
+            
+            # Step 3: Run ORB-SLAM3 mono_euroc with retry logic
+            logger.info(f"STEP 3: Running ORB-SLAM3 mono_euroc with progress tracking...")
+            await slam_progress_monitor.update_capture_progress(capture_id, {
+                'progress': 20,
                 'stage': 'tracking',
-                'message': 'Starting ORB-SLAM3 processing'
+                'message': 'Starting ORB-SLAM3 mono_euroc processing'
             })
             
             # Retry logic for ORB-SLAM3 processing
@@ -298,28 +321,15 @@ class ORBSLAMProcessor:
                 if retry_count > 0:
                     logger.warning(f"ORB-SLAM3 retry attempt {retry_count}/{max_retries}")
                     await slam_progress_monitor.update_capture_progress(capture_id, {
-                        'progress': 15,
+                        'progress': 20,
                         'stage': 'tracking',
                         'message': f'Retrying ORB-SLAM3 processing (attempt {retry_count + 1})'
                     })
                     
                     # Clean up any partial results from previous attempt
                     await self._cleanup_partial_results(capture_id)
-                    
-                    # Verify sequence directory still exists before retry
-                    if not os.path.exists(sequence_dir):
-                        logger.error(f"Sequence directory missing after cleanup: {sequence_dir}")
-                        logger.error(f"Cannot retry ORB-SLAM3 without sequence directory")
-                        return None
-                    
-                    # Verify timestamps file exists
-                    timestamps_file = f"{sequence_dir}/mav0/cam0/times.txt"
-                    if not os.path.exists(timestamps_file):
-                        logger.error(f"Timestamps file missing after cleanup: {timestamps_file}")
-                        logger.error(f"Cannot retry ORB-SLAM3 without timestamps file")
-                        return None
                 
-                success = await self._run_orbslam_with_progress(sequence_dir, capture_id)
+                success = await self._run_orbslam_mono_euroc(euroc_dataset_path, capture_id)
                 
                 if not success:
                     retry_count += 1
@@ -364,7 +374,7 @@ class ORBSLAMProcessor:
             
             # Step 5: Cleanup
             logger.info(f"STEP 5: Cleaning up...")
-            await self._cleanup_files(video_path, sequence_dir, capture_id)
+            await self._cleanup_files(video_path, euroc_dataset_path, capture_id)
             logger.info(f"STEP 5 SUCCESS: Cleanup completed")
             
             # Final progress update
@@ -389,36 +399,150 @@ class ORBSLAMProcessor:
             
             return None
     
-    async def _run_orbslam_with_progress(self, sequence_dir: str, capture_id: int) -> bool:
-        """Run ORB-SLAM3 with real-time progress monitoring and improved timeout handling."""
+    async def _create_euroc_dataset(self, video_path: str, capture_id: int) -> Optional[str]:
+        """Create proper EuRoC format dataset from video for mono_euroc executable."""
         try:
-            euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
-            timestamps_file = f"{euroc_cam_dir}/times.txt"
+            # Create base dataset directory
+            dataset_dir = f"{self.orbslam_path}/capture_{capture_id}_euroc"
+            cam0_dir = f"{dataset_dir}/mav0/cam0"
+            data_dir = f"{cam0_dir}/data"
             
-            # Verify files exist before running
-            if not os.path.exists(timestamps_file):
-                logger.error(f"Timestamps file not found: {timestamps_file}")
+            # Clean up any existing directory first
+            if os.path.exists(dataset_dir):
+                shutil.rmtree(dataset_dir)
+            
+            # Create the EuRoC directory structure
+            os.makedirs(data_dir, exist_ok=True)
+            
+            logger.info(f"Converting video to EuRoC format...")
+            logger.info(f"Dataset directory: {dataset_dir}")
+            logger.info(f"Frames directory: {data_dir}")
+            
+            # Get video information first
+            fps_cmd = [
+                "ffprobe", "-v", "quiet", "-select_streams", "v:0",
+                "-show_entries", "stream=r_frame_rate", "-of", "csv=s=x:p=0", video_path
+            ]
+            fps_result = subprocess.run(fps_cmd, capture_output=True, text=True)
+            
+            if fps_result.returncode == 0 and fps_result.stdout.strip():
+                fps_str = fps_result.stdout.strip()
+                if '/' in fps_str:
+                    num, den = fps_str.split('/')
+                    fps = float(num) / float(den)
+                else:
+                    fps = float(fps_str)
+            else:
+                logger.warning("Could not detect video FPS, using default 30fps")
+                fps = 30.0
+            
+            logger.info(f"Video FPS detected: {fps:.2f}")
+            
+            # Extract frames at original resolution (important for SLAM)
+            # Use better quality settings for SLAM
+            frames_cmd = [
+                "ffmpeg", "-y", "-i", video_path,
+                "-vf", "scale=iw:ih",  # Keep original resolution
+                "-q:v", "1",           # Highest quality (lower number = higher quality)
+                "-pix_fmt", "gray",    # Convert to grayscale for mono SLAM
+                f"{data_dir}/%010d.png"
+            ]
+            
+            logger.info(f"Extracting frames with command: {' '.join(frames_cmd)}")
+            
+            result = subprocess.run(frames_cmd, capture_output=True, text=True, timeout=1800)  # 30 min timeout
+            if result.returncode != 0:
+                logger.error(f"Frame extraction failed: {result.stderr}")
+                logger.error(f"FFmpeg stdout: {result.stdout}")
+                return None
+            
+            # Verify frames were created
+            frame_files = sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])
+            if len(frame_files) == 0:
+                logger.error(f"No frames were extracted from video")
+                return None
+            
+            logger.info(f"Successfully extracted {len(frame_files)} frames")
+            
+            # Create timestamps file in correct EuRoC format
+            timestamps_file = f"{cam0_dir}/times.txt"
+            with open(timestamps_file, 'w') as f:
+                # EuRoC timestamp format: one timestamp per frame in nanoseconds
+                for i, frame_file in enumerate(frame_files):
+                    # Calculate timestamp in nanoseconds
+                    timestamp_ns = int(i * (1000000000 / fps))  # nanoseconds
+                    f.write(f"{timestamp_ns}\n")
+            
+            logger.info(f"Created timestamps file: {timestamps_file}")
+            logger.info(f"EuRoC dataset ready with {len(frame_files)} frames at {fps:.2f}fps")
+            
+            # Verify the structure
+            if self._verify_euroc_structure(dataset_dir):
+                return dataset_dir
+            else:
+                logger.error("EuRoC structure verification failed")
+                return None
+            
+        except Exception as e:
+            logger.error(f"EuRoC dataset creation failed: {str(e)}")
+            return None
+    
+    def _verify_euroc_structure(self, dataset_dir: str) -> bool:
+        """Verify EuRoC directory structure is correct."""
+        required_paths = [
+            f"{dataset_dir}/mav0",
+            f"{dataset_dir}/mav0/cam0",
+            f"{dataset_dir}/mav0/cam0/data",
+            f"{dataset_dir}/mav0/cam0/times.txt"
+        ]
+        
+        for path in required_paths:
+            if not os.path.exists(path):
+                logger.error(f"Missing required EuRoC path: {path}")
                 return False
-                
-            data_dir = f"{euroc_cam_dir}/data"
+        
+        # Check if we have frames and timestamps match
+        data_dir = f"{dataset_dir}/mav0/cam0/data"
+        frames = [f for f in os.listdir(data_dir) if f.endswith('.png')]
+        
+        timestamps_file = f"{dataset_dir}/mav0/cam0/times.txt"
+        with open(timestamps_file, 'r') as f:
+            timestamp_lines = len(f.readlines())
+        
+        if len(frames) == 0:
+            logger.error(f"No frames found in {data_dir}")
+            return False
+        
+        if len(frames) != timestamp_lines:
+            logger.error(f"Mismatch: {len(frames)} frames but {timestamp_lines} timestamps")
+            return False
+        
+        logger.info(f"✅ EuRoC structure verified: {len(frames)} frames with matching timestamps")
+        return True
+    
+    async def _run_orbslam_mono_euroc(self, euroc_dataset_path: str, capture_id: int) -> bool:
+        """Run ORB-SLAM3 mono_euroc executable with proper EuRoC dataset."""
+        try:
+            # Verify dataset structure before running
+            if not self._verify_euroc_structure(euroc_dataset_path):
+                logger.error("EuRoC dataset structure invalid")
+                return False
+            
+            # Count frames for progress monitoring
+            data_dir = f"{euroc_dataset_path}/mav0/cam0/data"
             frame_count = len([f for f in os.listdir(data_dir) if f.endswith('.png')])
-            if frame_count == 0:
-                logger.error(f"No frames found in data directory: {data_dir}")
-                return False
-                
-            logger.info(f"Found {frame_count} frames for processing")
+            logger.info(f"Processing {frame_count} frames with mono_euroc")
             
             # Set total frames in progress monitor
             slam_progress_monitor.total_frames = frame_count
             
-            # Calculate adaptive timeouts based on frame count and settings
+            # Calculate adaptive timeouts
             base_timeout_minutes = settings.orbslam_progress_timeout_minutes
             frames_per_minute = settings.orbslam_frames_per_minute_estimate
             estimated_minutes = max(base_timeout_minutes, frame_count / frames_per_minute)
             
-            # Configurable timeouts with adaptive adjustment
-            progress_timeout_minutes = int(estimated_minutes * 0.5)  # 50% of estimated time
-            overall_timeout_minutes = int(estimated_minutes * 2)     # 200% of estimated time
+            progress_timeout_minutes = int(estimated_minutes * 0.8)
+            overall_timeout_minutes = int(estimated_minutes * 3)
             
             # Ensure minimum timeouts from settings
             progress_timeout_minutes = max(progress_timeout_minutes, settings.orbslam_progress_timeout_minutes)
@@ -426,39 +550,64 @@ class ORBSLAMProcessor:
             
             logger.info(f"Adaptive timeouts - Progress: {progress_timeout_minutes}min, Overall: {overall_timeout_minutes}min")
             
-            # Build command
+            # CORRECTED: mono_euroc command format for EuRoC dataset
+            # Command: mono_euroc vocabulary config_file dataset_path timestamps_file
+            timestamps_file = f"{euroc_dataset_path}/mav0/cam0/times.txt"
+            
             cmd = [
-                self.mono_executable,
-                self.vocabulary_path,
-                self.config_path,
-                sequence_dir,  # Base sequence directory containing mav0
-                "mav0/cam0"    # Camera directory relative to sequence_dir
+                self.mono_executable,      # mono_euroc executable
+                self.vocabulary_path,      # ORBvoc.txt
+                self.config_path,         # Insta360_X3.yaml (your camera config)
+                euroc_dataset_path,       # Path to EuRoC dataset directory
+                timestamps_file           # Absolute path to timestamps file
             ]
             
-            # Set up headless environment
+            # Set up headless environment for server
             env = os.environ.copy()
             env['DISPLAY'] = ''
             env['PANGOLIN_WINDOW_URI'] = 'headless://'
+            
             # Debug the exact command and environment
-            logger.info(f"DEBUG - Full command: {' '.join(cmd)}")
+            logger.info(f"DEBUG - Full mono_euroc command: {' '.join(cmd)}")
             logger.info(f"DEBUG - Working directory: {self.orbslam_path}")
-            logger.info(f"DEBUG - Sequence dir exists: {os.path.exists(sequence_dir)}")
-            logger.info(f"DEBUG - Timestamps file exists: {os.path.exists(timestamps_file)}")
-            logger.info(f"DEBUG - Data dir contents: {os.listdir(data_dir)[:5]}")
-            logger.info(f"DEBUG - Vocabulary file exists: {os.path.exists(self.vocabulary_path)}")
-            logger.info(f"DEBUG - Config file exists: {os.path.exists(self.config_path)}")
-            logger.info(f"DEBUG - Executable exists: {os.path.exists(self.mono_executable)}")
-
-            # Test file readability
+            logger.info(f"DEBUG - Dataset path: {euroc_dataset_path}")
+            logger.info(f"DEBUG - Timestamps file: {timestamps_file}")
+            logger.info(f"DEBUG - Config file (Insta360_X3.yaml): {self.config_path}")
+            logger.info(f"DEBUG - Vocabulary file: {self.vocabulary_path}")
+            logger.info(f"DEBUG - Executable: {self.mono_executable}")
+            
+            # Verify all paths exist
+            paths_to_verify = [
+                ("Executable", self.mono_executable),
+                ("Vocabulary", self.vocabulary_path), 
+                ("Config", self.config_path),
+                ("Dataset", euroc_dataset_path),
+                ("Timestamps", timestamps_file)
+            ]
+            
+            for name, path in paths_to_verify:
+                if os.path.exists(path):
+                    if os.path.isfile(path):
+                        size = os.path.getsize(path)
+                        logger.info(f"DEBUG - {name} file exists: {path} ({size} bytes)")
+                    else:
+                        logger.info(f"DEBUG - {name} directory exists: {path}")
+                else:
+                    logger.error(f"DEBUG - {name} NOT found: {path}")
+                    return False
+            
+            # Test timestamps file format
             try:
                 with open(timestamps_file, 'r') as f:
                     first_lines = f.readlines()[:3]
                 logger.info(f"DEBUG - First timestamp lines: {first_lines}")
             except Exception as e:
                 logger.error(f"DEBUG - Cannot read timestamps file: {e}")
-
+                return False
+            
             # Test a few frame files
             try:
+                data_dir = f"{euroc_dataset_path}/mav0/cam0/data"
                 frame_files = sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])[:3]
                 for frame_file in frame_files:
                     frame_path = os.path.join(data_dir, frame_file)
@@ -466,20 +615,11 @@ class ORBSLAMProcessor:
                     logger.info(f"DEBUG - Frame {frame_file}: {frame_size} bytes")
             except Exception as e:
                 logger.error(f"DEBUG - Cannot check frame files: {e}")
-
-            # Test ORB-SLAM3 files
-            try:
-                with open(self.config_path, 'r') as f:
-                    config_lines = f.readlines()[:5]
-                logger.info(f"DEBUG - Config file first lines: {config_lines}")
-            except Exception as e:
-                logger.error(f"DEBUG - Cannot read config file: {e}")
+                return False
             
-            logger.info(f"Starting ORB-SLAM3 with improved progress monitoring...")
-            logger.info(f"Command: {' '.join(cmd)}")
-            logger.info(f"Total frames to process: {frame_count}")
+            logger.info(f"Starting ORB-SLAM3 mono_euroc with {frame_count} frames...")
             
-            # Start the process
+            # Start the process with real-time monitoring
             process = subprocess.Popen(
                 cmd, 
                 cwd=self.orbslam_path,
@@ -491,25 +631,22 @@ class ORBSLAMProcessor:
                 universal_newlines=True
             )
             
-            # Monitor progress in real-time with improved timeout handling
+            # Monitor progress in real-time
             last_progress_update = time.time()
             last_output_time = time.time()
             progress_timeout_seconds = progress_timeout_minutes * 60
             overall_timeout_seconds = overall_timeout_minutes * 60
             
-            # Progress tracking variables
             total_output_lines = 0
             last_frame_processed = 0
-            consecutive_no_progress_count = 0
             
             while True:
                 # Check if process has finished
                 if process.poll() is not None:
                     break
                 
-                # Read output line by line
+                # Read output line by line with timeout
                 try:
-                    # Use select for non-blocking read (Unix only)
                     import select
                     ready, _, _ = select.select([process.stdout], [], [], 1.0)  # 1 second timeout
                     
@@ -520,104 +657,74 @@ class ORBSLAMProcessor:
                             total_output_lines += 1
                             last_output_time = time.time()
                             
-                            # Log output with reduced frequency to avoid log spam
-                            if total_output_lines % 100 == 0 or 'error' in line.lower() or 'warning' in line.lower():
+                            # Log important output
+                            if any(keyword in line.lower() for keyword in ['error', 'warning', 'keyframe', 'tracking', 'lost']):
                                 logger.info(f"ORB-SLAM3: {line}")
+                            elif total_output_lines % 100 == 0:  # Log every 100th line
+                                logger.info(f"ORB-SLAM3 [{total_output_lines}]: {line}")
                             
                             # Extract progress information
                             progress_info = slam_progress_monitor.extract_progress_from_output(line)
                             if progress_info:
                                 await slam_progress_monitor.update_capture_progress(capture_id, progress_info)
                                 last_progress_update = time.time()
-                                consecutive_no_progress_count = 0
                                 
-                                # Track frame progress
                                 if 'frames_processed' in progress_info:
                                     current_frame = progress_info['frames_processed']
                                     if current_frame > last_frame_processed:
                                         last_frame_processed = current_frame
                                         logger.info(f"Progress: {current_frame}/{frame_count} frames processed")
-                            else:
-                                consecutive_no_progress_count += 1
-                            
                         else:
-                            # No more output, process might be done
                             break
                     
-                    # Enhanced timeout checks with better logging
+                    # Enhanced timeout checks
                     current_time = time.time()
                     time_since_progress = current_time - last_progress_update
                     time_since_output = current_time - last_output_time
                     
-                    # Log periodic status updates
-                    if int(current_time) % 300 == 0:  # Every 5 minutes
-                        logger.info(f"ORB-SLAM3 Status - Time since progress: {time_since_progress/60:.1f}min, "
-                                  f"Time since output: {time_since_output/60:.1f}min, "
-                                  f"Consecutive no-progress: {consecutive_no_progress_count}")
+                    # Log status every 5 minutes
+                    if int(current_time) % 300 == 0:
+                        logger.info(f"Status - Progress timeout: {time_since_progress/60:.1f}min, "
+                                  f"Output timeout: {time_since_output/60:.1f}min, "
+                                  f"Frames processed: {last_frame_processed}/{frame_count}")
                     
-                    # Check for progress timeout (no meaningful progress)
+                    # Check for progress timeout
                     if time_since_progress > progress_timeout_seconds:
-                        logger.warning(f"ORB-SLAM3 progress timeout - no updates for {progress_timeout_minutes} minutes")
-                        logger.warning(f"Last progress update: {time_since_progress/60:.1f} minutes ago")
-                        logger.warning(f"Total output lines: {total_output_lines}")
-                        logger.warning(f"Last frame processed: {last_frame_processed}/{frame_count}")
-                        
-                        # Try graceful termination first
-                        try:
-                            process.terminate()
-                            await asyncio.sleep(10)  # Wait for graceful shutdown
-                            if process.poll() is None:
-                                logger.warning("Force killing ORB-SLAM3 process")
-                                process.kill()
-                        except Exception as kill_error:
-                            logger.error(f"Error terminating process: {str(kill_error)}")
-                            process.kill()
-                        
-                        return False
-                        
-                    # Check for overall timeout (process running too long)
-                    if time_since_progress > overall_timeout_seconds:
-                        logger.error(f"ORB-SLAM3 overall timeout after {overall_timeout_minutes} minutes")
-                        logger.error(f"Process has been running too long without completion")
-                        
+                        logger.error(f"ORB-SLAM3 progress timeout after {progress_timeout_minutes} minutes")
                         try:
                             process.terminate()
                             await asyncio.sleep(10)
                             if process.poll() is None:
                                 process.kill()
-                        except Exception as kill_error:
-                            logger.error(f"Error terminating process: {str(kill_error)}")
+                        except:
                             process.kill()
+                        return False
                         
+                    # Check for overall timeout
+                    if time_since_progress > overall_timeout_seconds:
+                        logger.error(f"ORB-SLAM3 overall timeout after {overall_timeout_minutes} minutes")
+                        try:
+                            process.terminate()
+                            await asyncio.sleep(10)
+                            if process.poll() is None:
+                                process.kill()
+                        except:
+                            process.kill()
                         return False
                     
-                    # Check for complete output silence (no output at all)
+                    # Check for output silence
                     silent_timeout_seconds = settings.orbslam_silent_timeout_minutes * 60
                     if time_since_output > silent_timeout_seconds:
-                        logger.warning(f"ORB-SLAM3 silent timeout - no output for {settings.orbslam_silent_timeout_minutes} minutes")
-                        logger.warning(f"Process may be stuck or crashed")
-                        logger.warning(f"Total output lines so far: {total_output_lines}")
-                        logger.warning(f"Last frame processed: {last_frame_processed}/{frame_count}")
-                        
-                        # Check if process is still running
-                        if process.poll() is None:
-                            logger.warning(f"Process is still running but producing no output")
-                        else:
-                            logger.warning(f"Process has already terminated with return code: {process.returncode}")
-                        
+                        logger.error(f"ORB-SLAM3 silent timeout after {settings.orbslam_silent_timeout_minutes} minutes")
                         try:
                             process.terminate()
                             await asyncio.sleep(5)
                             if process.poll() is None:
-                                logger.warning("Force killing ORB-SLAM3 process")
                                 process.kill()
-                        except Exception as kill_error:
-                            logger.error(f"Error terminating process: {str(kill_error)}")
+                        except:
                             process.kill()
-                        
                         return False
                     
-                    # Small delay to prevent busy waiting
                     await asyncio.sleep(0.1)
                     
                 except Exception as read_error:
@@ -626,7 +733,7 @@ class ORBSLAMProcessor:
             
             # Get final return code
             return_code = process.poll()
-            logger.info(f"ORB-SLAM3 process finished with return code: {return_code}")
+            logger.info(f"ORB-SLAM3 mono_euroc finished with return code: {return_code}")
             logger.info(f"Total output lines processed: {total_output_lines}")
             
             # Check for trajectory files in ORB-SLAM3 base directory
@@ -642,20 +749,17 @@ class ORBSLAMProcessor:
                     logger.info(f"Trajectory file found: {traj_file} ({size} bytes)")
                     found_files.append(traj_file)
             
-            if found_files:
-                logger.info(f"ORB-SLAM3 completed successfully with {len(found_files)} trajectory files")
+            if found_files and return_code == 0:
+                logger.info(f"ORB-SLAM3 mono_euroc completed successfully with {len(found_files)} trajectory files")
                 return True
             else:
-                logger.error(f"No trajectory files generated")
-                logger.error(f"Process return code: {return_code}")
-                logger.error(f"Total output lines: {total_output_lines}")
+                logger.error(f"ORB-SLAM3 failed - Return code: {return_code}, Files found: {len(found_files)}")
                 return False
                 
         except Exception as e:
-            logger.error(f"ORB-SLAM3 execution with progress monitoring failed: {str(e)}")
+            logger.error(f"ORB-SLAM3 mono_euroc execution failed: {str(e)}")
             return False
     
-    # Keep all other methods unchanged from the original file
     async def _download_video_to_server(self, s3_url: str, capture_id: int) -> Optional[str]:
         """Download video to server."""
         try:
@@ -693,165 +797,6 @@ class ORBSLAMProcessor:
             logger.error(f"Download failed: {str(e)}")
             return None
     
-    async def _create_sequence_directory(self, video_path: str, capture_id: int) -> Optional[str]:
-        """Create EuRoC format sequence directory for mono_euroc."""
-        try:
-            sequence_dir = f"{self.orbslam_path}/capture_{capture_id}_sequence"
-            euroc_dir = f"{sequence_dir}/mav0/cam0"
-            data_dir = f"{euroc_dir}/data"
-            
-            # Clean up any existing directory first
-            if os.path.exists(sequence_dir):
-                shutil.rmtree(sequence_dir)
-            
-            # Create the directory structure
-            os.makedirs(data_dir, exist_ok=True)
-            
-            logger.info(f"Converting video to EuRoC format...")
-            logger.info(f"Data directory: {data_dir}")
-            
-            # Extract frames from video to data directory
-            frames_cmd = [
-                "ffmpeg", "-y", "-i", video_path, "-q:v", "2", 
-                f"{data_dir}/%010d.png"
-            ]
-            
-            result = subprocess.run(frames_cmd, capture_output=True, text=True)
-            if result.returncode != 0:
-                logger.error(f"Frame extraction failed: {result.stderr}")
-                return None
-            
-            # Get video framerate
-            fps_cmd = [
-                "ffprobe", "-v", "quiet", "-select_streams", "v:0",
-                "-show_entries", "stream=r_frame_rate", "-of", "csv=s=x:p=0", video_path
-            ]
-            fps_result = subprocess.run(fps_cmd, capture_output=True, text=True)
-            
-            if fps_result.returncode == 0 and fps_result.stdout.strip():
-                fps_str = fps_result.stdout.strip()
-                if '/' in fps_str:
-                    num, den = fps_str.split('/')
-                    fps = float(num) / float(den)
-                else:
-                    fps = float(fps_str)
-            else:
-                fps = 30.0  # Default fallback
-            
-            # FIXED: Create timestamps file in cam0 directory
-            timestamps_file = f"{euroc_dir}/times.txt"  # Change from data.csv
-            with open(timestamps_file, 'w') as f:
-                timestamp = 0
-                increment = int(1000000000 / fps)  # nanoseconds
-                
-                frame_files = sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])
-                
-                for i, frame_file in enumerate(frame_files):
-                    # EuRoC format expects just timestamps, one per line
-                    f.write(f"{timestamp / 1000000000:.9f}\n")  # Convert to seconds with nanosecond precision
-                    timestamp += increment
-                        
-            logger.info(f"EuRoC conversion complete: {len(frame_files)} frames at {fps:.2f}fps")
-            logger.info(f"Sequence directory: {euroc_dir}")
-            logger.info(f"Timestamps file: {timestamps_file}")
-            
-            return sequence_dir
-            
-        except Exception as e:
-            logger.error(f"EuRoC conversion failed: {str(e)}")
-            return None
-        
-    async def _run_orbslam(self, sequence_dir: str, capture_id: int) -> bool:
-        """Run ORB-SLAM3 with EuRoC format in headless mode."""
-        try:
-            euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
-            timestamps_file = f"{euroc_cam_dir}/times.txt"
-            
-            # Verify files exist before running
-            if not os.path.exists(timestamps_file):
-                logger.error(f"Timestamps file not found: {timestamps_file}")
-                return False
-                
-            data_dir = f"{euroc_cam_dir}/data"
-            frame_count = len([f for f in os.listdir(data_dir) if f.endswith('.png')])
-            if frame_count == 0:
-                logger.error(f"No frames found in data directory: {data_dir}")
-                return False
-                
-            logger.info(f"Found {frame_count} frames for processing")
-            
-            # Debug: Verify directory structure
-            logger.info(f"Directory structure verification:")
-            logger.info(f"  Sequence dir: {sequence_dir}")
-            logger.info(f"  Cam dir: {euroc_cam_dir}")
-            logger.info(f"  Data dir: {data_dir}")
-            logger.info(f"  Timestamps: {timestamps_file}")
-            logger.info(f"  Sample frames: {sorted([f for f in os.listdir(data_dir) if f.endswith('.png')])[:5]}")
-            
-            # Fix: ORB-SLAM3 mono_euroc expects: executable vocab config sequence_dir camera_dir
-            # sequence_dir should be the base directory containing mav0
-            # camera_dir should be the specific camera directory (mav0/cam0)
-            cmd = [
-                self.mono_executable,
-                self.vocabulary_path,
-                self.config_path,
-                sequence_dir,  # Base sequence directory containing mav0
-                "mav0/cam0"    # Camera directory relative to sequence_dir
-            ]
-            
-            # Set up headless environment
-            env = os.environ.copy()
-            env['DISPLAY'] = ''
-            env['PANGOLIN_WINDOW_URI'] = 'headless://'
-            
-            logger.info(f"Starting ORB-SLAM3 with EuRoC format (headless)...")
-            logger.info(f"Command: {' '.join(cmd)}")
-            logger.info(f"Working directory: {self.orbslam_path}")
-            logger.info(f"Sequence directory: {sequence_dir}")
-            logger.info(f"Camera directory: mav0/cam0")
-            logger.info(f"Timestamps file: {timestamps_file}")
-            
-            result = subprocess.run(
-                cmd, 
-                cwd=self.orbslam_path,
-                capture_output=True, 
-                text=True,
-                timeout=72000,  # Increased timeout to 20 hours (72000 seconds)
-                env=env  # Use headless environment
-            )
-            
-            logger.info(f"ORB-SLAM3 return code: {result.returncode}")
-            logger.info(f"ORB-SLAM3 stdout: {result.stdout}")
-            if result.stderr:
-                logger.error(f"ORB-SLAM3 stderr: {result.stderr}")
-            
-            # Check for trajectory files in ORB-SLAM3 base directory
-            trajectory_files = [
-                f"{self.orbslam_path}/KeyFrameTrajectory.txt",
-                f"{self.orbslam_path}/CameraTrajectory.txt"
-            ]
-            
-            found_files = []
-            for traj_file in trajectory_files:
-                if os.path.exists(traj_file):
-                    size = os.path.getsize(traj_file)
-                    logger.info(f"Trajectory file found: {traj_file} ({size} bytes)")
-                    found_files.append(traj_file)
-            
-            if found_files:
-                logger.info(f"ORB-SLAM3 completed successfully with {len(found_files)} trajectory files")
-                return True
-            else:
-                logger.error(f"No trajectory files generated")
-                return False
-                
-        except subprocess.TimeoutExpired:
-            logger.error(f"ORB-SLAM3 execution timed out after 72000 seconds (20 hours)")
-            return False
-        except Exception as e:
-            logger.error(f"ORB-SLAM3 execution failed: {str(e)}")
-            return False
-    
     async def _upload_trajectory_to_s3(self, capture_id: int, project_id: int) -> Optional[Dict]:
         """Upload trajectory files to S3 and return URLs."""
         try:
@@ -859,7 +804,7 @@ class ORBSLAMProcessor:
             s3_prefix = f"{settings.s3_prefix}{project_id}/captures/{capture_id}/trajectories/"
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             
-            # 🔻 CHANGED: Removed 'camera_trajectory' to only upload the keyframe file
+            # Upload only keyframe trajectory (as specified)
             trajectory_files = {
                 'keyframe_trajectory': f"{self.orbslam_path}/KeyFrameTrajectory.txt"
             }
@@ -868,19 +813,16 @@ class ORBSLAMProcessor:
             
             for file_type, local_path in trajectory_files.items():
                 if os.path.exists(local_path):
-                    # Generate unique S3 key
                     s3_key = f"{s3_prefix}{file_type}_{timestamp}.txt"
                     
                     try:
-                        # Upload to S3
                         self.s3_client.upload_file(
                             local_path, 
                             settings.s3_bucket_name, 
                             s3_key,
-                            ExtraArgs={'ACL': 'public-read'}  # Make publicly accessible
+                            ExtraArgs={'ACL': 'public-read'}
                         )
                         
-                        # Generate public URL
                         public_url = f"https://{settings.s3_bucket_name}.s3.{settings.aws_region}.amazonaws.com/{s3_key}"
                         
                         uploaded_files[file_type] = {
@@ -947,20 +889,19 @@ class ORBSLAMProcessor:
             if not trajectory_data:
                 return None
             
-            # 🔻 CHANGED: Use "keyframe_trajectory" as the source for all data and stats
             keyframe_points = trajectory_data.get("keyframe_trajectory", [])
 
-            # Add additional metadata
             enhanced_trajectory = {
                 "metadata": {
                     "capture_id": capture_id,
                     "processing_timestamp": datetime.now(timezone.utc).isoformat(),
                     "orbslam_version": "ORB-SLAM3",
                     "coordinate_system": "camera_frame",
+                    "config_used": "Insta360_X3.yaml",
                     "units": {
                         "position": "meters",
                         "orientation": "quaternion",
-                        "timestamp": "seconds"
+                        "timestamp": "nanoseconds"
                     }
                 },
                 "trajectory": keyframe_points,
@@ -974,11 +915,13 @@ class ORBSLAMProcessor:
             
             # Calculate statistics if points exist
             if keyframe_points:
-                # Duration
                 if len(keyframe_points) > 1:
-                    enhanced_trajectory["statistics"]["duration_seconds"] = keyframe_points[-1]["timestamp"] - keyframe_points[0]["timestamp"]
+                    # Convert nanoseconds to seconds for duration
+                    start_time = keyframe_points[0]["timestamp"] / 1000000000
+                    end_time = keyframe_points[-1]["timestamp"] / 1000000000
+                    enhanced_trajectory["statistics"]["duration_seconds"] = end_time - start_time
                 
-                # Total distance
+                # Calculate total distance
                 total_distance = 0
                 for i in range(1, len(keyframe_points)):
                     prev_point = keyframe_points[i-1]
@@ -1000,22 +943,21 @@ class ORBSLAMProcessor:
             return None
     
     async def _extract_trajectory_data(self, capture_id: int) -> Optional[Dict]:
-        """Extract keyframe trajectory data."""
+        """Extract keyframe trajectory data from ORB-SLAM3 output."""
         try:
-            # 🔻 CHANGED: Point to the KeyFrameTrajectory.txt file
             trajectory_file = f"{self.orbslam_path}/KeyFrameTrajectory.txt"
             
             if not os.path.exists(trajectory_file):
                 logger.error(f"KeyFrame Trajectory file not found: {trajectory_file}")
                 return None
             
-            # 🔻 CHANGED: Update the dictionary key to be more specific
             trajectory_data = {
                 "keyframe_trajectory": [],
                 "processing_info": {
                     "capture_id": capture_id,
                     "processed_at": datetime.now(timezone.utc).isoformat(),
-                    "environment": settings.environment
+                    "environment": settings.environment,
+                    "config_used": "Insta360_X3.yaml"
                 }
             }
             
@@ -1026,10 +968,10 @@ class ORBSLAMProcessor:
             for line in lines:
                 if line.strip() and not line.startswith('#'):
                     parts = line.strip().split()
-                    if len(parts) >= 8: # Keyframes have 8 parts (timestamp + 7 values)
+                    if len(parts) >= 8:  # KeyFrame format: timestamp tx ty tz qx qy qz qw
                         try:
                             point = {
-                                "timestamp": float(parts[0]),
+                                "timestamp": float(parts[0]),  # Usually in nanoseconds
                                 "x": float(parts[1]),
                                 "y": float(parts[2]),
                                 "z": float(parts[3]),
@@ -1042,7 +984,6 @@ class ORBSLAMProcessor:
                         except ValueError:
                             continue
             
-            # 🔻 CHANGED: Assign points to the correct key
             trajectory_data["keyframe_trajectory"] = points
             
             if len(points) > 0:
@@ -1059,7 +1000,6 @@ class ORBSLAMProcessor:
     async def _cleanup_partial_results(self, capture_id: int):
         """Clean up partial ORB-SLAM3 results from failed attempts."""
         try:
-            # Clean up trajectory files that might be incomplete
             trajectory_files = [
                 f"{self.orbslam_path}/KeyFrameTrajectory.txt",
                 f"{self.orbslam_path}/CameraTrajectory.txt"
@@ -1072,30 +1012,22 @@ class ORBSLAMProcessor:
                         logger.info(f"Cleaned partial trajectory file: {traj_file}")
                     except Exception as e:
                         logger.warning(f"Could not clean trajectory file {traj_file}: {str(e)}")
-            
-            # DO NOT clean up sequence directory on retries - it's needed for the retry!
-            # Only clean up video directory if it exists
-            video_dir = f"{self.orbslam_path}/capture_{capture_id}_video"
-            if os.path.exists(video_dir):
-                try:
-                    shutil.rmtree(video_dir)
-                    logger.info(f"Cleaned video directory: {video_dir}")
-                except Exception as e:
-                    logger.warning(f"Could not clean video directory {video_dir}: {str(e)}")
                         
         except Exception as e:
             logger.warning(f"Partial cleanup warning: {str(e)}")
 
-    async def _cleanup_files(self, video_path: str, sequence_dir: str, capture_id: int):
-        """Clean up temporary files."""
+    async def _cleanup_files(self, video_path: str, euroc_dataset_path: str, capture_id: int):
+        """Clean up temporary files after processing."""
         try:
+            # Clean video directory
             if video_path and os.path.exists(os.path.dirname(video_path)):
                 shutil.rmtree(os.path.dirname(video_path))
                 logger.info(f"Cleaned video directory")
             
-            if sequence_dir and os.path.exists(sequence_dir):
-                shutil.rmtree(sequence_dir)
-                logger.info(f"Cleaned sequence directory")
+            # Clean EuRoC dataset directory
+            if euroc_dataset_path and os.path.exists(euroc_dataset_path):
+                shutil.rmtree(euroc_dataset_path)
+                logger.info(f"Cleaned EuRoC dataset directory")
                 
         except Exception as e:
             logger.warning(f"Cleanup warning: {str(e)}")

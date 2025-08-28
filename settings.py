@@ -124,10 +124,21 @@ class Settings(BaseSettings):
         
         if self.orbslam_base_path and os.path.exists(self.orbslam_base_path):
             self.orbslam_vocabulary = f"{self.orbslam_base_path}/Vocabulary/ORBvoc.txt"
-            self.orbslam_config = f"{self.orbslam_base_path}/Insta360_X3_fisheye.yaml"
+            
+            # CORRECTED: Use your actual Insta360_X3.yaml config file
+            self.orbslam_config = f"{self.orbslam_base_path}/Insta360_X3.yaml"
+            
             self.orbslam_executable = f"{self.orbslam_base_path}/Examples/Monocular/mono_euroc"
             self.orbslam_convert_script = f"{self.orbslam_base_path}/convert_trajectory.py"
-            self.orbslam_available = True
+            
+            # Verify the config file exists
+            if os.path.exists(self.orbslam_config):
+                print(f"✅ Using Insta360_X3.yaml config file: {self.orbslam_config}")
+                self.orbslam_available = True
+            else:
+                print(f"❌ Insta360_X3.yaml config file not found: {self.orbslam_config}")
+                print(f"❌ Please ensure Insta360_X3.yaml exists in ORB-SLAM3 directory")
+                self.orbslam_available = False
         else:
             self.orbslam_vocabulary = None
             self.orbslam_config = None
@@ -139,8 +150,9 @@ class Settings(BaseSettings):
         print(f"🔧 ORB-SLAM3 available: {self.orbslam_available}")
         if self.orbslam_available:
             print(f"🔧 ORB-SLAM3 path: {self.orbslam_base_path}")
+            print(f"🔧 Config file: {self.orbslam_config}")
         else:
-            print("⚠️  ORB-SLAM3 not available on this environment")
+            print("⚠️ ORB-SLAM3 not available on this environment")
 
     def is_supported_file_extension(self, filename: str) -> tuple[bool, str]:
         """Check if a file extension is supported."""
