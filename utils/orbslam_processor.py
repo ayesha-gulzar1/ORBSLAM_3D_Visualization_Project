@@ -765,7 +765,7 @@ class ORBSLAMProcessor:
         """Run ORB-SLAM3 with EuRoC format in headless mode."""
         try:
             euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
-            timestamps_file = f"{euroc_cam_dir}/data.csv"
+            timestamps_file = f"{euroc_cam_dir}/times.txt"
             
             # Verify files exist before running
             if not os.path.exists(timestamps_file):
