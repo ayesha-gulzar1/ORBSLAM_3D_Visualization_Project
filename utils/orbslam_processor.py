@@ -313,7 +313,7 @@ class ORBSLAMProcessor:
                         return None
                     
                     # Verify timestamps file exists
-                    timestamps_file = f"{sequence_dir}/mav0/cam0/data.csv"
+                    timestamps_file = f"{sequence_dir}/mav0/cam0/times.txt"
                     if not os.path.exists(timestamps_file):
                         logger.error(f"Timestamps file missing after cleanup: {timestamps_file}")
                         logger.error(f"Cannot retry ORB-SLAM3 without timestamps file")
@@ -393,7 +393,7 @@ class ORBSLAMProcessor:
         """Run ORB-SLAM3 with real-time progress monitoring and improved timeout handling."""
         try:
             euroc_cam_dir = f"{sequence_dir}/mav0/cam0"
-            timestamps_file = f"{euroc_cam_dir}/data.csv"
+            timestamps_file = f"{euroc_cam_dir}/times.txt"
             
             # Verify files exist before running
             if not os.path.exists(timestamps_file):
