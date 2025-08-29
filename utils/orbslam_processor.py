@@ -1061,9 +1061,22 @@ from settings import settings
 # # Create instance
 # orbslam_processor = ORBSLAMProcessor()
 
-
-
-
+import asyncio
+import os
+import json
+import re
+import subprocess
+import tempfile
+import time
+import requests
+import shutil
+import boto3
+from botocore.exceptions import ClientError
+import uuid
+from datetime import datetime, timezone
+from typing import Dict, Any, Optional
+from utils.logger import logger
+from settings import settings
 
 class SLAMProgressMonitor:
     """Progress monitor for ORB-SLAM3 processing with real-time updates."""
@@ -1233,7 +1246,8 @@ class ORBSLAMProcessor:
             
             # Get FPS for accurate timestamp calculation
             fps_result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", "-of", "default=noprint_wrappers=1:nokey=1", video_path], capture_output=True, text=True)
-            fps = eval(fps_result.stdout.strip()) if fps_result.returncode == 0 and fps_result.stdout.strip() else 30.0
+            fps_str = fps_result.stdout.strip()
+            fps = eval(fps_str) if fps_result.returncode == 0 and fps_str and '/' in fps_str else (float(fps_str) if fps_str else 30.0)
 
             # Use a deterministic, large base timestamp to ensure validity
             base_timestamp = 1000000000000000000 
@@ -1265,7 +1279,6 @@ class ORBSLAMProcessor:
             logger.error(f"EuRoC dataset creation failed: {str(e)}"); return None
 
     def _verify_euroc_structure(self, dataset_dir: str) -> bool:
-        # This function is mostly unchanged, but will now succeed because of the renaming step
         required_paths = [f"{dataset_dir}/mav0/cam0/data", f"{dataset_dir}/mav0/cam0/times.txt"]
         for path in required_paths:
             if not os.path.exists(path): logger.error(f"Missing required EuRoC path: {path}"); return False
@@ -1287,7 +1300,6 @@ class ORBSLAMProcessor:
         return True
     
     async def _run_orbslam_mono_euroc(self, euroc_dataset_path: str, capture_id: int) -> bool:
-        """This function remains unchanged as the dataset is now correct."""
         try:
             if not self._verify_euroc_structure(euroc_dataset_path): return False
             data_dir = f"{euroc_dataset_path}/mav0/cam0/data"
@@ -1296,12 +1308,14 @@ class ORBSLAMProcessor:
             timestamps_file = f"{euroc_dataset_path}/mav0/cam0/times.txt"
             cmd = [self.mono_executable, self.vocabulary_path, self.config_path, euroc_dataset_path, timestamps_file]
             
-            env = os.environ.copy(); env['PANGOLIN_WINDOW_URI'] = 'headless://'
-            logger.info(f"Starting ORB-SLAM3 mono_euroc with {frame_count} frames...")
+            # --- CRITICAL FIX: Set headless environment variables ---
+            env = os.environ.copy()
+            env['PANGOLIN_WINDOW_URI'] = 'headless://'
+            
+            logger.info(f"Starting ORB-SLAM3 mono_euroc with {frame_count} frames in headless mode...")
             
             process = subprocess.Popen(cmd, cwd=self.orbslam_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1, universal_newlines=True)
             
-            # Real-time monitoring loop (unchanged)
             while True:
                 if process.poll() is not None: break
                 line = process.stdout.readline()
@@ -1312,19 +1326,17 @@ class ORBSLAMProcessor:
                 else: break
             
             return_code = process.poll()
-            if return_code == 0 and os.path.exists(f"{self.orbslam_path}/KeyFrameTrajectory.txt"):
+            keyframe_file = f"{self.orbslam_path}/KeyFrameTrajectory.txt"
+            if return_code == 0 and os.path.exists(keyframe_file) and os.path.getsize(keyframe_file) > 0:
                 logger.info(f"ORB-SLAM3 completed successfully.")
                 return True
             else:
-                logger.error(f"ORB-SLAM3 failed with return code: {return_code}")
+                logger.error(f"ORB-SLAM3 failed with return code: {return_code}. Keyframe file found: {os.path.exists(keyframe_file)}")
                 return False
         except Exception as e:
             logger.error(f"ORB-SLAM3 execution failed: {str(e)}"); return False
 
-    # --- The following helper functions can remain unchanged ---
-    
     async def _download_video_to_server(self, s3_url: str, capture_id: int) -> Optional[str]:
-        # (This function is correct and does not need changes)
         try:
             video_dir = f"{self.orbslam_path}/capture_{capture_id}_video"
             os.makedirs(video_dir, exist_ok=True)
@@ -1338,43 +1350,31 @@ class ORBSLAMProcessor:
             logger.error(f"Download failed: {str(e)}"); return None
 
     async def _upload_trajectory_to_s3(self, capture_id: int, project_id: int) -> Optional[Dict]:
-        # (This function is correct and does not need changes)
         try:
             s3_prefix = f"{settings.s3_prefix}{project_id}/captures/{capture_id}/trajectories/"
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             uploaded_files = {}
-            
-            # Upload trajectory text file
             local_path = f"{self.orbslam_path}/KeyFrameTrajectory.txt"
             if os.path.exists(local_path):
                 s3_key = f"{s3_prefix}keyframe_trajectory_{timestamp}.txt"
                 self.s3_client.upload_file(local_path, settings.s3_bucket_name, s3_key, ExtraArgs={'ACL': 'public-read'})
                 uploaded_files['keyframe_trajectory'] = {'s3_key': s3_key, 's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{s3_key}"}
-
-            # Create and upload JSON summary
             json_trajectory = await self._create_json_trajectory(capture_id)
             if json_trajectory:
                 with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix=".json") as tmp:
-                    json.dump(json_trajectory, tmp, indent=2)
-                    tmp_path = tmp.name
+                    json.dump(json_trajectory, tmp, indent=2); tmp_path = tmp.name
                 json_s3_key = f"{s3_prefix}trajectory_summary_{timestamp}.json"
                 self.s3_client.upload_file(tmp_path, settings.s3_bucket_name, json_s3_key, ExtraArgs={'ACL': 'public-read', 'ContentType': 'application/json'})
                 uploaded_files['trajectory_json'] = {'s3_key': json_s3_key, 's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{json_s3_key}"}
                 os.unlink(tmp_path)
-            
             return uploaded_files
         except Exception as e:
             logger.error(f"S3 trajectory upload failed: {str(e)}"); return None
 
     async def _create_json_trajectory(self, capture_id: int) -> Optional[Dict]:
-        # (This function is correct and does not need changes)
-        trajectory_data = await self._extract_trajectory_data(capture_id)
-        if not trajectory_data: return None
-        # ... (rest of the function is fine)
-        return trajectory_data
+        return await self._extract_trajectory_data(capture_id)
 
     async def _extract_trajectory_data(self, capture_id: int) -> Optional[Dict]:
-        # (This function is correct and does not need changes)
         try:
             trajectory_file = f"{self.orbslam_path}/KeyFrameTrajectory.txt"
             if not os.path.exists(trajectory_file): return None
@@ -1389,7 +1389,6 @@ class ORBSLAMProcessor:
             logger.error(f"Trajectory extraction failed: {str(e)}"); return None
 
     async def _cleanup_files(self, video_path: str, euroc_dataset_path: str, capture_id: int):
-        # (This function is correct and does not need changes)
         if video_path and os.path.exists(os.path.dirname(video_path)): shutil.rmtree(os.path.dirname(video_path))
         if euroc_dataset_path and os.path.exists(euroc_dataset_path): shutil.rmtree(euroc_dataset_path)
 
