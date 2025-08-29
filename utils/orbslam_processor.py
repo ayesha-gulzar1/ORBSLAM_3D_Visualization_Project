@@ -441,12 +441,12 @@ class ORBSLAMProcessor:
             # FIXED: Better frame extraction settings for ORB-SLAM3
             # Use consistent 1024x1024 resolution that matches config file
             frames_cmd = [
-                "ffmpeg", "-y", "-i", video_path,
-                "-vf", "scale=1024:1024,format=gray",  # FIXED: Consistent resolution matching config
-                "-q:v", "2",           # High quality
-                "-pix_fmt", "gray",    # Convert to grayscale for mono SLAM
-                f"{data_dir}/%010d.png"
-            ]
+                    "ffmpeg", "-y", "-i", video_path,
+                    "-vf", "scale=752:480,format=rgb24",  # Match Insta360 X3 resolution
+                    "-q:v", "1",  # Highest quality
+                    "-r", str(min(fps, 30)),  # Cap at 30fps for SLAM
+                    f"{data_dir}/%010d.png"
+                ]
             
             logger.info(f"Extracting frames with command: {' '.join(frames_cmd)}")
             
@@ -468,12 +468,14 @@ class ORBSLAMProcessor:
             timestamps_file = f"{cam0_dir}/times.txt"
             
             # CRITICAL FIX: Start with a realistic timestamp (current time in nanoseconds)
-            start_timestamp_ns = int(time.time() * 1e9)  # Current time in nanoseconds
-            
+            start_timestamp_ns = int(time.time() * 1e9)  # This creates unrealistic timestamps
+
+            # CORRECT FIX:
             with open(timestamps_file, 'w') as f:
+                # Use sequential timestamps starting from a realistic base
+                base_timestamp = 1000000000000000000  # Start from a valid epoch nanosecond
                 for i, frame_file in enumerate(frame_files):
-                    # FIXED: Calculate proper timestamp in nanoseconds with consistent intervals
-                    timestamp_ns = start_timestamp_ns + int(i * (1e9 / fps))  # nanoseconds
+                    timestamp_ns = base_timestamp + int(i * (1e9 / fps))
                     f.write(f"{timestamp_ns}\n")
             
             logger.info(f"Created timestamps file: {timestamps_file}")
