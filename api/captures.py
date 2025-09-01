@@ -236,7 +236,29 @@ def get_capture_status(
             raise HTTPException(status_code=404, detail="Capture not found")
 
         logger.info(f"Retrieved status for capture {capture_id}: {capture.status}")
-        return capture
+        
+        # Create response data with proper JSON parsing
+        response_data = {
+            "id": capture.id,
+            "project_id": capture.project_id,
+            "name": capture.name,
+            "status": capture.status,
+            "floor_plan_id": capture.floor_plan_id,
+            "start_point_x": capture.start_point_x,
+            "start_point_y": capture.start_point_y,
+            "scale_pixels_per_meter": capture.scale_pixels_per_meter,
+            "rotation_degrees_offset": capture.rotation_degrees_offset,
+            "created_at": capture.created_at,
+            
+            # Parse JSON strings to dictionaries
+            "trajectory_s3_urls": json.loads(capture.trajectory_s3_urls) if capture.trajectory_s3_urls else None,
+            "trajectory_files_uploaded_at": capture.trajectory_files_uploaded_at,
+            "trajectory_keyframe_s3_url": capture.trajectory_keyframe_s3_url,
+            "trajectory_camera_s3_url": capture.trajectory_camera_s3_url,
+            "trajectory_json_s3_url": capture.trajectory_json_s3_url,
+        }
+        
+        return response_data
 
     except HTTPException:
         raise
