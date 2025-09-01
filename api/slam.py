@@ -351,6 +351,8 @@ async def process_orbslam_background(front_lens_video: dict, capture_id: int):
                 
                 if 'keyframe_trajectory' in s3_files:
                     capture.trajectory_keyframe_s3_url = s3_files['keyframe_trajectory']['s3_url']
+                if 'camera_trajectory' in s3_files:  # ADD THIS
+                    capture.trajectory_camera_s3_url = s3_files['camera_trajectory']['s3_url']
                 if 'trajectory_json' in s3_files:
                     capture.trajectory_json_s3_url = s3_files['trajectory_json']['s3_url']
                 

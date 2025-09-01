@@ -341,42 +341,51 @@ class ORBSLAMProcessor:
             timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             uploaded_files = {}
             
-            # Look for capture-specific trajectory files
-            keyframe_pattern = f"{self.orbslam_path}/KeyFrameTrajectory_capture_{capture_id}_*.txt"
-            camera_pattern = f"{self.orbslam_path}/CameraTrajectory_capture_{capture_id}_*.txt"
-            
             import glob
-            keyframe_files = glob.glob(keyframe_pattern)
-            camera_files = glob.glob(camera_pattern)
+            keyframe_files = glob.glob(f"{self.orbslam_path}/KeyFrameTrajectory_capture_{capture_id}_*.txt")
+            camera_files = glob.glob(f"{self.orbslam_path}/CameraTrajectory_capture_{capture_id}_*.txt")
             
             if keyframe_files:
-                local_path = keyframe_files[0]  # Get the most recent one
+                local_path = keyframe_files[0]
                 s3_key = f"{s3_prefix}keyframe_trajectory_{timestamp}.txt"
-                self.s3_client.upload_file(local_path, settings.s3_bucket_name, s3_key, ExtraArgs={'ACL': 'public-read'})
-                uploaded_files['keyframe_trajectory'] = {'s3_key': s3_key, 's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{s3_key}"}
-                # Clean up local file
+                # FIXED: Remove ACL parameter
+                self.s3_client.upload_file(local_path, settings.s3_bucket_name, s3_key)
+                uploaded_files['keyframe_trajectory'] = {
+                    's3_key': s3_key, 
+                    's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{s3_key}"
+                }
                 os.remove(local_path)
             
             if camera_files:
                 local_path = camera_files[0]
                 s3_key = f"{s3_prefix}camera_trajectory_{timestamp}.txt"
-                self.s3_client.upload_file(local_path, settings.s3_bucket_name, s3_key, ExtraArgs={'ACL': 'public-read'})
-                uploaded_files['camera_trajectory'] = {'s3_key': s3_key, 's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{s3_key}"}
+                # FIXED: Remove ACL parameter
+                self.s3_client.upload_file(local_path, settings.s3_bucket_name, s3_key)
+                uploaded_files['camera_trajectory'] = {
+                    's3_key': s3_key, 
+                    's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{s3_key}"
+                }
                 os.remove(local_path)
             
-            # Create and upload JSON summary
+            # JSON upload fix
             json_trajectory = await self._create_json_trajectory(capture_id, keyframe_files[0] if keyframe_files else None)
             if json_trajectory:
                 with tempfile.NamedTemporaryFile(mode='w', delete=False, suffix=".json") as tmp:
-                    json.dump(json_trajectory, tmp, indent=2); tmp_path = tmp.name
+                    json.dump(json_trajectory, tmp, indent=2)
+                    tmp_path = tmp.name
                 json_s3_key = f"{s3_prefix}trajectory_summary_{timestamp}.json"
-                self.s3_client.upload_file(tmp_path, settings.s3_bucket_name, json_s3_key, ExtraArgs={'ACL': 'public-read', 'ContentType': 'application/json'})
-                uploaded_files['trajectory_json'] = {'s3_key': json_s3_key, 's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{json_s3_key}"}
+                # FIXED: Remove ACL parameter
+                self.s3_client.upload_file(tmp_path, settings.s3_bucket_name, json_s3_key)
+                uploaded_files['trajectory_json'] = {
+                    's3_key': json_s3_key, 
+                    's3_url': f"https://{settings.s3_bucket_name}.s3.amazonaws.com/{json_s3_key}"
+                }
                 os.unlink(tmp_path)
             
             return uploaded_files
         except Exception as e:
-            logger.error(f"S3 trajectory upload failed: {str(e)}"); return None
+            logger.error(f"S3 trajectory upload failed: {str(e)}")
+            return None
 
     async def _create_json_trajectory(self, capture_id: int, trajectory_file_path: Optional[str] = None) -> Optional[Dict]:
         if trajectory_file_path:

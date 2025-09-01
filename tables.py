@@ -99,6 +99,7 @@ class Capture(Base):
     trajectory_s3_urls = Column(JSONB, nullable=True)
     trajectory_files_uploaded_at = Column(DateTime(timezone=True), nullable=True)
     trajectory_keyframe_s3_url = Column(String, nullable=True)
+    trajectory_camera_s3_url = Column(String, nullable=True)
     trajectory_json_s3_url = Column(String, nullable=True)
 
 

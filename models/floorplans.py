@@ -70,6 +70,7 @@ class CaptureStatusResponse(BaseModel):
     trajectory_s3_urls: Optional[Dict[str, Any]] = None
     trajectory_files_uploaded_at: Optional[datetime] = None
     trajectory_keyframe_s3_url: Optional[str] = None
+    trajectory_camera_s3_url: Optional[str] = None
     trajectory_json_s3_url: Optional[str] = None
     
     created_at: datetime
