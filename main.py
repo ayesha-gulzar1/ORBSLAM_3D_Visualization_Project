@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 # from api import users, projects, captures, floorplans, stitching, validation
-from api import users, projects, captures, floorplans, stitching, slam
+from api import users, projects, captures, floorplans, stitching, slam,capture_viewer
 from database import engine
 import tables
 
@@ -31,4 +31,5 @@ app.include_router(captures.router)
 app.include_router(floorplans.router)
 app.include_router(stitching.router)
 app.include_router(slam.router)
+app.include_router(capture_viewer.router)
 # app.include_router(validation.router)

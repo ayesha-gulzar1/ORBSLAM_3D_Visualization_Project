@@ -1,3 +1,4 @@
+
 # AiBimZ
 
 AiBimZ is a cutting-edge platform that revolutionizes construction project monitoring by seamlessly integrating AI, BIM (Building Information Modeling), and real-time data analytics. Our platform provides end-to-end solutions for construction intelligence, enabling smarter decision-making and enhanced project outcomes.
