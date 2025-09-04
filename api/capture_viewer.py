@@ -1,5 +1,3 @@
-# Add these endpoints to your slam.py or create a new capture_viewer.py file
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
@@ -12,6 +10,7 @@ from utils.logger import logger
 import math
 
 router = APIRouter(prefix="/capture-viewer", tags=["capture-viewer"])
+
 
 @router.get("/{capture_id}/viewer-data")
 async def get_capture_viewer_data(

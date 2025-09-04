@@ -32,5 +32,7 @@ app.include_router(captures.router)
 app.include_router(floorplans.router)
 app.include_router(stitching.router)
 app.include_router(slam.router)
-app.include_router(capture_viewer.router)
+# app.include_router(capture_viewer.router)
+app.include_router(capture_viewer_router)
+
 # app.include_router(validation.router)
