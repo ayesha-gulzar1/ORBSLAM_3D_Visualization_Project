@@ -8,7 +8,7 @@ from tables import Capture, FloorPlan, ProjectFile, StitchedVideo
 from utils.auth_helpers import get_current_user
 from utils.logger import logger
 import math
-import settings as settings
+from settings import settings
 router = APIRouter(prefix="/capture-viewer", tags=["capture-viewer"])
 
 
