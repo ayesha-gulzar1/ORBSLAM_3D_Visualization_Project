@@ -44,9 +44,9 @@ async def get_360_frames_list(
         start_frame = (page - 1) * per_page + 1
         end_frame = min(start_frame + per_page - 1, total_frames)
         
-        # Generate frame URLs for requested page
+        # Generate frame URLs for requested page - FIXED LINE:
         frame_urls = []
-        base_s3_url = f"https://{settings.s3_bucket}.s3.{settings.aws_region}.amazonaws.com/"
+        base_s3_url = f"https://{settings.s3_bucket_name}.s3.{settings.aws_region}.amazonaws.com/"
         
         for frame_num in range(start_frame, end_frame + 1):
             frame_filename = f"frame_{frame_num:06d}.jpg"
@@ -74,11 +74,7 @@ async def get_360_frames_list(
             "per_page": per_page,
             "total_pages": (total_frames + per_page - 1) // per_page,
             "frames": frame_urls,
-            "s3_prefix": capture.frames_s3_prefix,
-            "extraction_info": {
-                "fps": 2,  # Frames extracted at 2 FPS
-                "frame_interval_seconds": 0.5
-            }
+            "s3_prefix": capture.frames_s3_prefix
         }
         
     except HTTPException:
@@ -96,9 +92,6 @@ async def get_single_360_frame(
     db: Session = Depends(get_db)
 ):
     """Get specific 360 frame URL and metadata"""
-    user_id = current_user.get('user_id')
-    logger.info(f"User {user_id} requesting frame {frame_number} for capture {capture_id}")
-    
     try:
         capture = db.query(Capture).filter(Capture.id == capture_id).first()
         if not capture:
@@ -116,16 +109,14 @@ async def get_single_360_frame(
                 detail=f"Frame {frame_number} not found. Available: 1-{total_frames}"
             )
         
-        # Generate frame URL
+        # Generate frame URL - FIXED LINE:
         frame_filename = f"frame_{frame_number:06d}.jpg"
         frame_s3_key = f"{capture.frames_s3_prefix}{frame_filename}"
-        base_s3_url = f"https://{settings.s3_bucket}.s3.{settings.aws_region}.amazonaws.com/"
+        base_s3_url = f"https://{settings.s3_bucket_name}.s3.{settings.aws_region}.amazonaws.com/"
         frame_url = f"{base_s3_url}{frame_s3_key}"
         
         # Calculate timestamp
         timestamp = (frame_number - 1) * 0.5
-        
-        logger.info(f"Returning frame {frame_number} URL for capture {capture_id}")
         
         return {
             "capture_id": capture_id,
@@ -134,13 +125,7 @@ async def get_single_360_frame(
             "s3_key": frame_s3_key,
             "timestamp": round(timestamp, 2),
             "filename": frame_filename,
-            "total_frames": total_frames,
-            "frame_info": {
-                "extracted_at_fps": 2,
-                "video_timestamp": timestamp,
-                "frame_format": "jpg",
-                "extraction_status": capture.frame_extraction_status
-            }
+            "total_frames": total_frames
         }
         
     except HTTPException:
@@ -176,7 +161,7 @@ async def get_frame_by_timestamp(
         # Generate frame URL
         frame_filename = f"frame_{frame_number:06d}.jpg"
         frame_s3_key = f"{capture.frames_s3_prefix}{frame_filename}"
-        base_s3_url = f"https://{settings.s3_bucket}.s3.{settings.aws_region}.amazonaws.com/"
+        base_s3_url = f"https://{settings.s3_bucket_name}.s3.{settings.aws_region}.amazonaws.com/"
         frame_url = f"{base_s3_url}{frame_s3_key}"
         
         # Calculate actual frame timestamp
@@ -237,7 +222,8 @@ async def get_frames_range(
         
         # Generate frame URLs
         frame_urls = []
-        base_s3_url = f"https://{settings.s3_bucket}.s3.{settings.aws_region}.amazonaws.com/"
+        base_s3_url = f"https://{settings.s3_bucket_name}.s3.{settings.aws_region}.amazonaws.com/"
+
         
         for frame_num in range(start_frame, end_frame + 1):
             frame_filename = f"frame_{frame_num:06d}.jpg"
