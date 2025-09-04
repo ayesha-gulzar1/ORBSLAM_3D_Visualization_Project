@@ -177,14 +177,14 @@ async def manual_extract_frames(
                 temp_video_path = temp_video.name
             
             # Trigger frame extraction
-            asyncio.create_task(_extract_and_upload_360_frames(
+            await _extract_and_upload_360_frames(
                 capture_id, project_id, temp_video_path
-            ))
+            )
             
             return {
-                "message": "Frame extraction started",
+                "message": "Frame extraction completed",
                 "capture_id": capture_id,
-                "status": "processing"
+                "status": "complete"
             }
             
         except Exception as e:
@@ -207,6 +207,8 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
     """
     db = None
     local_frames_dir = None
+    temp_video_downloaded = None
+    
     try:
         # 1. Update status to 'processing'
         db = next(get_db())
@@ -217,20 +219,41 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
 
         # Initialize frame extraction status if it doesn't exist
         if not hasattr(capture, 'frame_extraction_status'):
-            # You'll need to add this column to your database
             logger.warning(f"frame_extraction_status column not found for capture {capture_id}")
             return
-            
+        
         capture.frame_extraction_status = 'processing'
         db.commit()
         logger.info(f"FRAME EXTRACTION START: Capture {capture_id}")
 
-        # 2. Setup local directory for frames
+        # 2. Check if local video file exists, if not download from S3
+        if not os.path.exists(stitched_video_path):
+            logger.info(f"Local video file not found, downloading from S3 for capture {capture_id}")
+            
+            # Get stitched video from database
+            stitched_video = db.query(StitchedVideo).filter(
+                StitchedVideo.capture_id == capture_id,
+                StitchedVideo.is_active == True
+            ).first()
+            
+            if not stitched_video:
+                raise RuntimeError("No stitched video found in database")
+            
+            # Download to temporary location
+            import tempfile
+            with tempfile.NamedTemporaryFile(suffix='.mp4', delete=False) as temp_file:
+                s3_key = stitched_video.s3_key
+                video_data = await s3_manager.download_file_object(s3_key)
+                temp_file.write(video_data)
+                temp_video_downloaded = temp_file.name
+                stitched_video_path = temp_video_downloaded
+
+        # 3. Setup local directory for frames
         base_temp_dir = os.path.dirname(stitched_video_path)
         local_frames_dir = os.path.join(base_temp_dir, "frames")
         os.makedirs(local_frames_dir, exist_ok=True)
 
-        # 3. Construct and run FFmpeg command to extract frames at 2 FPS
+        # 4. Construct and run FFmpeg command to extract frames at 2 FPS
         ffmpeg_cmd = [
             'ffmpeg',
             '-y',  # Overwrite output files
@@ -241,6 +264,8 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
         ]
         
         logger.info(f"FRAME EXTRACTION: Running FFmpeg command for capture {capture_id}")
+        logger.info(f"FRAME EXTRACTION: Video path: {stitched_video_path}")
+        
         process = await asyncio.create_subprocess_exec(
             *ffmpeg_cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -256,7 +281,7 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
 
         logger.info(f"FFmpeg completed successfully for capture {capture_id}")
 
-        # 4. Find generated frames and prepare for upload
+        # 5. Find generated frames and prepare for upload
         frame_files = sorted(glob.glob(os.path.join(local_frames_dir, '*.jpg')))
         frame_count = len(frame_files)
         if frame_count == 0:
@@ -264,7 +289,7 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
         
         logger.info(f"FRAME EXTRACTION: Found {frame_count} frames to upload.")
         
-        # 5. Upload frames to S3 in parallel for maximum speed
+        # 6. Upload frames to S3 in parallel for maximum speed
         s3_prefix = f"{settings.s3_prefix}{project_id}/captures/{capture_id}/frames/"
         upload_tasks = []
 
@@ -289,7 +314,7 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
 
         logger.info(f"All {frame_count} frames uploaded successfully.")
         
-        # 6. Update database with final status and S3 prefix
+        # 7. Update database with final status and S3 prefix
         capture.frame_extraction_status = 'complete'
         capture.frames_s3_prefix = s3_prefix
         capture.frame_count = frame_count
@@ -319,12 +344,20 @@ async def _extract_and_upload_360_frames(capture_id: int, project_id: int, stitc
             except Exception as cleanup_error:
                 logger.warning(f"Failed to cleanup frames directory: {str(cleanup_error)}")
         
+        # Cleanup downloaded temp video file
+        if temp_video_downloaded and os.path.exists(temp_video_downloaded):
+            try:
+                os.unlink(temp_video_downloaded)
+                logger.info(f"Cleaned up downloaded temp video: {temp_video_downloaded}")
+            except Exception as cleanup_error:
+                logger.warning(f"Failed to cleanup temp video: {str(cleanup_error)}")
+        
         if db:
             db.close()
 
 
 async def _start_auto_stitching(capture_id: int, project_id: int):
-    """CORRECTED: Background stitching that triggers frame extraction after completion."""
+    """FIXED: Background stitching that completes frame extraction before cleanup."""
     temp_dir = None
     db = None
     
@@ -381,13 +414,18 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
                         db.close()
                         db = None  # Reset to avoid double-close
                 
-                # === CRITICAL FIX: TRIGGER FRAME EXTRACTION ===
+                # === CRITICAL FIX: WAIT FOR FRAME EXTRACTION TO COMPLETE ===
                 logger.info(f"AUTO-STITCHING SUCCESS: Starting frame extraction for capture {capture_id}")
                 
-                # Start frame extraction as a background task
-                asyncio.create_task(_extract_and_upload_360_frames(
-                    capture_id, project_id, output_path
-                ))
+                # FIXED: Use await instead of asyncio.create_task to wait for completion
+                try:
+                    await _extract_and_upload_360_frames(
+                        capture_id, project_id, output_path
+                    )
+                    logger.info(f"FRAME EXTRACTION completed for capture {capture_id}")
+                except Exception as frame_error:
+                    logger.error(f"FRAME EXTRACTION failed for capture {capture_id}: {str(frame_error)}")
+                    # Don't let frame extraction failure break stitching success
                 
                 logger.info(f"AUTO-STITCHING SUCCESS: Capture {capture_id}")
             else:
@@ -416,9 +454,11 @@ async def _start_auto_stitching(capture_id: int, project_id: int):
                 db.close()
     
     finally:
-        # Always clean up temp files using the fixed cleanup method
+        # CLEANUP ONLY HAPPENS AFTER FRAME EXTRACTION IS COMPLETE
         if temp_dir:
+            logger.info(f"CLEANUP: Starting cleanup for {temp_dir}")
             await insta360_processor.cleanup_temp_files(temp_dir)
+            logger.info(f"CLEANUP: Completed cleanup for capture {capture_id}")
 
 
 def get_auto_stitching_function():
