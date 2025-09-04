@@ -1,4 +1,3 @@
-
 from sqlalchemy import Column, String, Integer, DateTime, ForeignKey, Boolean, Text, Float
 from sqlalchemy import func
 from datetime import datetime
@@ -94,6 +93,12 @@ class Capture(Base):
     orbslam_processing_time = Column(Float, nullable=True)
     front_lens_video_s3_key = Column(String, nullable=True)
     orbslam_floor_plan_trajectory = Column(Text, nullable=True)
+
+    # 🔧 NEW: Frame Extraction Fields
+    frame_extraction_status = Column(String, default='pending') # pending, processing, complete, failed
+    frames_s3_prefix = Column(String, nullable=True) # S3 "folder" for extracted frames
+    frame_count = Column(Integer, default=0)
+    frame_extraction_error = Column(Text, nullable=True)
 
     # Enhanced trajectory and output file fields
     trajectory_s3_urls = Column(JSONB, nullable=True)

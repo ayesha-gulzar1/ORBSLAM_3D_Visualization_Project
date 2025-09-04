@@ -67,16 +67,20 @@ class CaptureStatusResponse(BaseModel):
     scale_pixels_per_meter: Optional[float]
     rotation_degrees_offset: Optional[float]
 
+    # Trajectory Data Fields
     trajectory_s3_urls: Optional[Dict[str, Any]] = None
     trajectory_files_uploaded_at: Optional[datetime] = None
     trajectory_keyframe_s3_url: Optional[str] = None
     trajectory_camera_s3_url: Optional[str] = None
     trajectory_json_s3_url: Optional[str] = None
     
-    created_at: datetime
+    # 🔧 NEW: Frame Extraction Status Fields
+    # These fields correspond to the new columns in the 'captures' table.
+    frame_extraction_status: Optional[str] = Field(None, description="Status of the 360 frame extraction process (e.g., pending, processing, complete, failed)")
+    frames_s3_prefix: Optional[str] = Field(None, description="S3 prefix (folder) where extracted frames are stored")
+    frame_count: int = Field(0, description="The total number of extracted 360 frames")
+    frame_extraction_error: Optional[str] = Field(None, description="Any error message from the frame extraction process")
 
-    class Config:
-        from_attributes = True
     created_at: datetime
 
     class Config:
