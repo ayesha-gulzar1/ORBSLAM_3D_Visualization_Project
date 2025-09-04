@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from api import users, projects, captures, floorplans, stitching, slam,capture_viewer
 from database import engine
 import tables
+from api.capture_viewer import router as capture_viewer_router
 
 tables.Base.metadata.create_all(bind=engine)
 
